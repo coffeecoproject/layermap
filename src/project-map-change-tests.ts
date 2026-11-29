@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { CodeIndexStore } from "./code-index-store";
-import { type Tracer, testEntries } from "./project-map-change-trace";
+import { type Tracer, testEntries, WEAK_TEST_RANK } from "./project-map-change-trace";
 import type { MapChangedFile, MapChangeEntry } from "./project-map-change-types";
 import {
   mapRegisteredRoute,
@@ -117,7 +117,7 @@ export function supportTests(store: CodeIndexStore, version: string, tracer: Tra
         "SELECT DISTINCT path FROM project_map_objects WHERE version_ref = ? AND substr(path, 1, ?) = ?",
       )
       .all(version, directory.length, directory))
-      tracer.test(String(row.path), undefined, `may use it through ${file}`, 3.5);
+      tracer.test(String(row.path), undefined, `may use it through ${file}`, WEAK_TEST_RANK);
   }
 }
 
@@ -300,7 +300,7 @@ export async function routeTests(
   if (!fragments.size) return requested;
   for await (const [candidate, text] of requests.tests()) {
     // A mention alone is weak evidence; with another relation it is the strongest one.
-    const rank = tracer.tests.has(candidate) ? 2 : 3.5;
+    const rank = tracer.tests.has(candidate) ? 2 : WEAK_TEST_RANK;
     const read = mapReadsRequests(candidate);
     for (const [fragment, labels] of fragments)
       if (text.includes(fragment))

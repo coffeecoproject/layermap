@@ -37,6 +37,7 @@ const impact = (entries: MapChangeImpact["entries"], unclear: MapUnclear[]): Map
   uncalled: [],
   dependencies: [],
   runBy: { changed: [], typeOnly: 0, truncated: false },
+  data: { columns: [], entries: [], tests: [], truncated: false },
   truncated: false,
 });
 

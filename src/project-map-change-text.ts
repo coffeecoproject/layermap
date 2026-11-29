@@ -26,6 +26,8 @@ const GROUPED: Readonly<
     `${count} changed fields or types have no callers in the map, and a search for references found no use: they may be read through reflection, serialization or a value of unknown type, or be unused (${subjects})`,
   REGISTRATION: (count, subjects) =>
     `${count} route registrations changed; check that each route still reaches the right handler: ${subjects}`,
+  DATA: (count, subjects) =>
+    `${count} SQL statements on changed lines write what the map does not work out, so the code reading what they write is not followed: ${subjects}`,
 };
 
 // The notes to check by hand, a line each but for those of a kind, which share one.
@@ -86,7 +88,7 @@ export function mapChangesText(
   const indirect = impact.tests.filter((test) => test.rank >= 4);
   const routes = impact.entries.filter((entry) => entry.route);
   const lines = [
-    `PROJECT MAP · CHANGES against ${changes.base} (${changes.commit.slice(0, 12)}) · ${files} changed file${files === 1 ? "" : "s"} · ${impact.changed.length} changed and ${impact.removed.length} removed declarations · ${routes.length} routes and ${impact.entries.length - routes.length} other entry points reached · ${direct.length} related test files${indirect.length ? ` (+${indirect.length} importing the changes indirectly)` : ""}${impact.untested ? ` · ${impact.untested.changed.length} changed declarations not reached by the given tests` : ""}`,
+    `PROJECT MAP · CHANGES against ${changes.base} (${changes.commit.slice(0, 12)}) · ${files} changed file${files === 1 ? "" : "s"} · ${impact.changed.length} changed and ${impact.removed.length} removed declarations · ${routes.length} routes and ${impact.entries.length - routes.length} other entry points reached · ${direct.length} related test files${indirect.length ? ` (+${indirect.length} importing the changes indirectly)` : ""}${impact.data.entries.length ? ` · ${impact.data.entries.length} more entry points read data the change writes` : ""}${impact.untested ? ` · ${impact.untested.changed.length} changed declarations not reached by the given tests` : ""}`,
   ];
   if (!files) return `${lines[0]}\nNothing changed against ${changes.base}.`;
   const list = (title: string, items: readonly string[], limit: number) => {
@@ -245,6 +247,39 @@ export function mapChangesText(
     impact.entries.filter((e) => !e.certain).map(entry),
     LIST.entries,
   );
+  // What the change writes to the database, and the code reading it, which the calls do not reach.
+  const { data } = impact;
+  if (data.columns.length) {
+    const names = (items: readonly string[]) =>
+      `${items.slice(0, LIST.names).join(", ")}${items.length > LIST.names ? `, +${items.length - LIST.names} more` : ""}`;
+    list(
+      "DATA THE CHANGE WRITES (columns the SQL on changed lines writes, or a changed migration alters, with the code reading them that the calls above do not reach)",
+      data.columns.map(
+        ({ column, at, users, gone }) =>
+          `${column} at ${names(at)}${
+            gone
+              ? users.length
+                ? ` — the migrations no longer have it; still named by ${names(users)}`
+                : " — the migrations no longer have it; no code names it"
+              : users.length
+                ? ` ← ${names(users)}`
+                : " — no other code is found using it"
+          }`,
+      ),
+      LIST.changed,
+    );
+    list(
+      "ENTRY POINTS READING THAT DATA (above the code reading it)",
+      data.entries.map(
+        (item) =>
+          `${entry(item)}${item.certain ? "" : " (possibly)"} — reads ${names(item.columns)}`,
+      ),
+      LIST.entries,
+    );
+    lines.push(
+      "Code reading a column the change writes reads the same data, which says nothing of whether it depends on what changed in it: weigh each against what the change writes.",
+    );
+  }
   const listed = new Set([...certain, ...possible].map(entry));
   if (marked.size)
     lines.push(
@@ -376,8 +411,15 @@ export function mapChangesText(
     lines.push(
       `RELATED TESTS: none call or import the changed code directly; ${indirect.length} test files import it through other modules, which a broader run covers.`,
     );
+  if (data.tests.length) {
+    list(
+      "TESTS OF CODE READING THAT DATA (run after the related tests, for a broader check)",
+      data.tests.map((test) => `${test.path}${testNames(test.names)} (${test.why})`),
+      LIST.tests,
+    );
+  }
   lines.push(
-    "Static estimate: dependency injection, reflection, string dispatch, configuration and the database are not followed, so an empty list does not prove the change safe.",
+    "Static estimate: dependency injection, reflection, string dispatch, configuration, and SQL the map does not read (built at run time, or run inside the database by views, functions and triggers) are not followed, so an empty list does not prove the change safe.",
   );
   // Code the diff adds that the project already has: reuse it, or retire the old copy. It comes
   // last, after what the change reaches and breaks: a copy is no fault, and weighing it first

@@ -4,6 +4,7 @@ import type { CodeIndex } from "./code-index";
 import type { CodeIndexStore } from "./code-index-store";
 import type { CodeIndexSource } from "./code-index-types";
 import { digestValue } from "./digest";
+import { MapDataChange } from "./project-map-change-data";
 import {
   changedInBase,
   changedInWorkingTree,
@@ -43,6 +44,7 @@ import {
   type MapChangeImpact,
   type MapChanges,
   type MapCompileBreaks,
+  type MapDataImpact,
   type MapReusableCode,
   type MapUnclear,
   type MapUntestedChanges,
@@ -57,6 +59,7 @@ import {
 import { mapReuseImports, newModuleDependencies } from "./project-map-dependencies";
 import { mapPackageOf } from "./project-map-installed";
 import { mapLanguageOf } from "./project-map-language";
+import { mapSqlPath } from "./project-map-language-sql";
 import { mapMiniprogramTemplate } from "./project-map-miniprogram";
 import { MAP_REFERENCES_MAX, type MapDiagnostic } from "./project-map-reference-types";
 import { type MapSimilarCode, similarCode } from "./project-map-reuse";
@@ -135,6 +138,9 @@ export async function mapChangeImpact(
   let paths: MapPathIndex | undefined;
   const pathIndex = () => (paths ??= mapPathIndex(mappedPaths()));
 
+  // What the change writes to the database, and the code reading it.
+  const data = new MapDataChange(graph, store, working);
+  const migrations: MapChangedFile[] = [];
   const topLevelChanged = (path: string) => {
     const text = `top-level code of ${path} changed (imports, constants or registrations)`;
     if (!unclear.some((note) => note.text === text))
@@ -170,6 +176,7 @@ export async function mapChangeImpact(
       });
       unmapped.push({ path: file.path, kind });
     }
+    if (mapSqlPath(file.path)) migrations.push(file);
     if (!objects.length) continue;
     // The innermost declarations around each changed line; top-level lines belong to the file.
     const { refs: hits } = changedUnits(graph, file.path, file.lines);
@@ -201,6 +208,7 @@ export async function mapChangeImpact(
         });
       }
     }
+    if (!mapSqlPath(file.path)) data.code(objects, lines);
     // A file whose effects are not mapped (a migration's tables and columns are) is said so already.
     if (analyzed && topLevel && file.status !== "ADDED" && !kind) topLevelChanged(file.path);
     // A file's importers back up its callers: tests that import it, even without a mapped call.
@@ -220,8 +228,8 @@ export async function mapChangeImpact(
   // The tests the code registering a held route reaches, as the trace climbing on would find them:
   // by that code, which the routes one function registers share.
   const reached = new Map<string, Promise<ReadonlySet<string>>>();
-  const reaching = (route: string) => {
-    const callers = [...new Set((tracer.held.get(route) ?? []).map(({ caller }) => caller.ref))];
+  const reaching = (from: Tracer, route: string) => {
+    const callers = [...new Set((from.held.get(route) ?? []).map(({ caller }) => caller.ref))];
     const key = callers.sort().join("\u0000");
     let tests = reached.get(key);
     if (!tests) {
@@ -235,34 +243,41 @@ export async function mapChangeImpact(
     }
     return tests;
   };
-  // The tests requesting the routes the change reaches run it. For a route none is found to
-  // request, the trace climbs on to the code registering it, as for a call, unless the tests of
-  // that app request its routes in ways the map reads; until no route is left.
-  const asked = new Set<string>();
-  const unfound: string[] = [];
-  for (;;) {
-    const fresh = [...tracer.entries.values()].filter(
-      (entry) => entry.route && !asked.has(entry.label),
-    );
-    if (!fresh.length) break;
-    for (const entry of fresh) asked.add(entry.label);
-    const requested = await routeTests(routeRequests(), fresh, tracer);
-    const unrequested = fresh
-      .map((entry) => entry.label)
-      .filter((label) => tracer.held.has(label) && !requested.has(label));
-    // Where the tests of the app registering a route request its routes in ways the map reads,
-    // none requesting this one says no test runs it, but for those whose request is not worked
-    // out; elsewhere the map cannot tell, and the trace climbs on to every test of the app.
-    const climbing: string[] = [];
-    for (const label of unrequested) {
-      const tests = await reaching(label);
-      const reads = routeRequests().reading;
-      if ([...tests].some((file) => reads.has(file))) unfound.push(label);
-      else climbing.push(label);
+  // The tests requesting the routes a trace reaches run what it follows. For a route none is found
+  // to request, the trace climbs on to the code registering it, as for a call, unless the tests of
+  // that app request its routes in ways the map reads; until no route is left. The routes none is
+  // found to request are returned.
+  const followRoutes = async (from: Tracer) => {
+    const asked = new Set<string>();
+    const unfound: string[] = [];
+    for (;;) {
+      const fresh = [...from.entries.values()].filter(
+        (entry) => entry.route && !asked.has(entry.label),
+      );
+      if (!fresh.length) break;
+      for (const entry of fresh) asked.add(entry.label);
+      const requested = await routeTests(routeRequests(), fresh, from);
+      const unrequested = fresh
+        .map((entry) => entry.label)
+        .filter((label) => from.held.has(label) && !requested.has(label));
+      // Where the tests of the app registering a route request its routes in ways the map reads,
+      // none requesting this one says no test runs it, but for those whose request is not worked
+      // out; elsewhere the map cannot tell, and the trace climbs on to every test of the app.
+      const climbing: string[] = [];
+      for (const label of unrequested) {
+        const tests = await reaching(from, label);
+        const reads = routeRequests().reading;
+        if ([...tests].some((file) => reads.has(file))) unfound.push(label);
+        else climbing.push(label);
+      }
+      if (!climbing.length) break;
+      await from.release(climbing);
     }
-    if (!climbing.length) break;
-    await tracer.release(climbing);
-  }
+    if (from.held.size)
+      await unworkedRequests(routeRequests(), from, (route) => reaching(from, route));
+    return unfound;
+  };
+  const unfound = await followRoutes(tracer);
   if (unfound.length)
     unclear.push({
       text: `no test is found to request ${unfound.length > 1 ? `${unfound.length} routes the change reaches (` : ""}${unfound
@@ -272,7 +287,6 @@ export async function mapChangeImpact(
           ", ",
         )}${unfound.length > LIST.names ? ", …" : ""}${unfound.length > 1 ? ")" : ""}: a test requesting ${unfound.length > 1 ? "them" : "it"} in a way the map does not read is not selected`,
     });
-  if (tracer.held.size) await unworkedRequests(routeRequests(), tracer, reaching);
   if (requests?.unsearched)
     incomplete.push(
       `the check ran out of time before searching ${requests.unsearched} of the project's runnable tests for the paths of the routes the change reaches, so a test naming one of them there is not selected`,
@@ -291,6 +305,18 @@ export async function mapChangeImpact(
     tests && (await untestedChanges(graph, tracer, memberCalls, starts, traced, tests, typeOnly));
   const runBy = changedRunBy(tracer, starts, traced, typeOnly);
   supportTests(store, working, tracer);
+  // The code reading what the change writes to the database, followed up to its entry points and
+  // tests as the change is, apart from it: it does not run the change.
+  for (const file of migrations) await data.migration(project, file);
+  const users = data.users(tracer);
+  const readers = new Tracer(graph, memberCalls, tracer.shapes, true);
+  if (users.code.size) {
+    await readers.trace([...users.code.keys()]);
+    await followRoutes(readers);
+    supportTests(store, working, readers);
+  }
+  const written: MapDataImpact = data.report(tracer, readers, users);
+  unclear.push(...data.unclear);
 
   // What the diff took away, read in the base.
   const taken = base
@@ -350,6 +376,11 @@ export async function mapChangeImpact(
             `the trace stopped at ${LIMITS.depth} levels or ${LIMITS.declarations} declarations; continue with project_explore_map from the last ones`,
           ]
         : []),
+      ...(written.truncated
+        ? [
+            `following the code reading what the change writes to the database stopped at ${LIMITS.depth} levels or ${LIMITS.declarations} declarations, so entry points above it may be missing`,
+          ]
+        : []),
     ],
     unmapped,
     removedRoutes: taken?.removedRoutes ?? [],
@@ -357,6 +388,7 @@ export async function mapChangeImpact(
     dependencies: newModuleDependencies(store, views, working, changes.files, links.files),
     ...(untested ? { untested } : {}),
     runBy,
+    data: { ...written, entries: [...written.entries].sort(entryOrder) },
     truncated: tracer.truncated || untraced > 0,
   };
 }
@@ -579,6 +611,8 @@ export type MapChangesData = Readonly<{
   untested?: MapUntestedChanges;
   /** The related tests running each changed declaration: see MapChangedRunBy. */
   runBy: MapChangedRunBy;
+  /** The code reading what the change writes to the database: see MapDataImpact. */
+  data: MapDataImpact;
   /** How the change alters which files import and call which, for a program keeping boundaries. */
   edges: MapChangeEdges;
 }>;
@@ -603,6 +637,7 @@ export function mapChangesData(
     truncated: impact.truncated,
     ...(impact.untested ? { untested: impact.untested } : {}),
     runBy: impact.runBy,
+    data: impact.data,
     edges,
   };
 }

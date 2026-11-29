@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import type { CodeIndexStore } from "../src/code-index-store";
 import type { LayerMap } from "../src/layermap";
+import type { MapChangesData } from "../src/project-map-changes";
 import type { MapObject, MapRelation } from "../src/project-map-types";
 import { openMap, project, signal } from "./support";
 
@@ -286,4 +289,133 @@ test("a later build links the code's SQL to the columns as the changed migration
     "orders.id",
     "orders.status",
   ]);
+});
+
+const run = promisify(execFile);
+
+// The fixture committed, with a test calling report, and a check of the changes made after.
+async function checked(t: { after: (fn: () => void) => void }) {
+  const { root, write } = await project({
+    ...FILES,
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: { strict: true },
+      include: ["src", "test"],
+    }),
+    "test/report.test.ts": `import { report } from "../src/modules/sales/store";
+import type { Db } from "../src/db";
+
+export async function reportsPaid(db: Db) {
+  return report(db);
+}
+`,
+    // A test of the module reading the column with SQL of its own, importing none of its code.
+    "src/modules/sales/queries/status.test.ts": `import type { Db } from "../../../db";
+
+export async function statusOf(db: Db) {
+  return db.query("select status from orders where id = $1", [1]);
+}
+`,
+  });
+  await run("git", ["add", "-A"], { cwd: root });
+  await run("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"], {
+    cwd: root,
+  });
+  const map = await openMap(root);
+  t.after(() => map.close());
+  const check = async () => {
+    const { text } = await map.checkChanges({}, signal());
+    const data = JSON.parse((await map.checkChanges({ format: "json" }, signal())).text);
+    return { text, data: data as MapChangesData };
+  };
+  return { write, check };
+}
+
+test("a change writing a column reaches the code reading it, and the entry points and tests above that code", async (t) => {
+  const { write, check } = await checked(t);
+  await write(
+    "src/modules/sales/store.ts",
+    (FILES["src/modules/sales/store.ts"] as string).replace(
+      "status = 'paid', paid_on",
+      "status = 'settled', paid_on",
+    ),
+  );
+  const { text, data } = await check();
+  const columns = Object.fromEntries(data.data.columns.map((item) => [item.column, item]));
+  assert.deepEqual(columns["src/modules/sales: orders.status"], {
+    column: "src/modules/sales: orders.status",
+    at: ["src/modules/sales/store.ts:6"],
+    users: [
+      "src/modules/sales/queries/status.test.ts: statusOf",
+      "src/modules/sales/routes.ts: salesRoutes",
+      "src/modules/sales/store.ts: report",
+    ],
+  });
+  assert.deepEqual(columns["src/modules/sales: orders.paid_on"]?.users, []);
+  // The other module's orders table is not the one written.
+  assert.ok(!data.data.columns.some((item) => item.column.startsWith("src/modules/stock")));
+  const entries = Object.fromEntries(data.data.entries.map((entry) => [entry.label, entry]));
+  assert.deepEqual(entries["GET /reports"]?.columns, ["src/modules/sales: orders.status"]);
+  assert.deepEqual(entries["GET /orders/:id/status"]?.columns, [
+    "src/modules/sales: orders.status",
+  ]);
+  // The change itself reaches no route: they are reached through the data alone. A test the
+  // change relates already is not listed again; one running code that reads the column is.
+  assert.ok(data.tests.some((test) => test.path === "test/report.test.ts"));
+  assert.deepEqual(data.data.tests, [
+    {
+      path: "src/modules/sales/queries/status.test.ts",
+      names: ["statusOf"],
+      why: "reads src/modules/sales: orders.status",
+    },
+  ]);
+  // What the statement writes that the map does not follow is said.
+  assert.ok(
+    data.checkByHand.some((note) =>
+      note.includes("writes trigger orders_audit on orders (DATABASE_OBJECT_NOT_FOLLOWED)"),
+    ),
+    data.checkByHand.join("\n"),
+  );
+  for (const expected of [
+    "DATA THE CHANGE WRITES",
+    "src/modules/sales: orders.status at src/modules/sales/store.ts:6 ← src/modules/sales/queries/status.test.ts: statusOf, src/modules/sales/routes.ts: salesRoutes, src/modules/sales/store.ts: report",
+    "ENTRY POINTS READING THAT DATA",
+    '"GET /reports" → report (registered at src/app.ts:7) — reads src/modules/sales: orders.status',
+    "TESTS OF CODE READING THAT DATA",
+  ])
+    assert.ok(text.includes(expected), `${expected}\n${text}`);
+});
+
+test("a changed migration reaches the code using the columns it alters, and still naming one it renames", async (t) => {
+  const { write, check } = await checked(t);
+  await write(
+    "src/modules/sales/migrations/20260103000000_sales_total.sql",
+    "alter table orders rename column total to gross;\nupdate orders set status = 'open' where status is null;\n",
+  );
+  const { data } = await check();
+  const columns = Object.fromEntries(data.data.columns.map((item) => [item.column, item]));
+  const site = "src/modules/sales/migrations/20260103000000_sales_total.sql:1";
+  assert.deepEqual(columns["src/modules/sales: orders.total"], {
+    column: "src/modules/sales: orders.total",
+    at: [site],
+    users: ["src/modules/sales/store.ts: lines", "src/modules/sales/store.ts: report"],
+    gone: true,
+  });
+  assert.deepEqual(columns["src/modules/sales: orders.gross"], {
+    column: "src/modules/sales: orders.gross",
+    at: [site],
+    users: [],
+  });
+  assert.deepEqual(data.data.entries.find((entry) => entry.label === "GET /reports")?.columns, [
+    "src/modules/sales: orders.total",
+  ]);
+  // A statement changing the data some other way is named; the migration stays unmapped too.
+  assert.ok(
+    data.checkByHand.some((note) =>
+      note.startsWith(
+        "1 changed statement of src/modules/sales/migrations/20260103000000_sales_total.sql (update)",
+      ),
+    ),
+    data.checkByHand.join("\n"),
+  );
+  assert.ok(data.unmapped.some((file) => file.path.endsWith("20260103000000_sales_total.sql")));
 });

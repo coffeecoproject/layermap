@@ -78,7 +78,7 @@ export type MapUnclear = Readonly<{
   /** The note in full, as check --json lists it. */
   text: string;
   group?: Readonly<{
-    kind: "TOP_LEVEL" | "UNMAPPED" | "NO_CALLERS" | "NO_USE" | "REGISTRATION";
+    kind: "TOP_LEVEL" | "UNMAPPED" | "NO_CALLERS" | "NO_USE" | "REGISTRATION" | "DATA";
     /**
      * What the note is about, as the kind's line names it: the file, with its kind when the map does
      * not analyze it; the declaration; for a registration, where it is.
@@ -129,6 +129,42 @@ export type MapChangeImpact = Readonly<{
   untested?: MapUntestedChanges;
   /** The related tests running each changed declaration. */
   runBy: MapChangedRunBy;
+  /** The code reading what the change writes to the database, and what that code reaches. */
+  data: MapDataImpact;
+  truncated: boolean;
+}>;
+
+/**
+ * The database columns and tables the change writes (SQL on its changed lines) or changes (the
+ * statements of a changed migration), the code outside the change reading them (for a migration,
+ * reading or writing them), and the entry points and tests above that code. Facts, not effects:
+ * code reading a column the change writes may or may not depend on what changed in the value.
+ *
+ * None of it is in `entries`, `tests`, `runBy` or `untested`, which follow the code the change
+ * runs: this code does not run the change, it reads what the change leaves in the database. Entry
+ * points and tests the calls already reach are not listed again here.
+ */
+export type MapDataImpact = Readonly<{
+  /**
+   * Each column (table.column) or table written or changed, named with the directory whose
+   * migrations create it; `at`: the changed lines writing or changing it; `users`: the code
+   * reading it (a migration's: using it); `gone`: the migrations no longer have it, and `users` is
+   * the code still naming it.
+   */
+  columns: readonly Readonly<{
+    column: string;
+    at: readonly string[];
+    users: readonly string[];
+    gone?: boolean;
+  }>[];
+  /** The entry points above the users, with the columns each reaches them through. */
+  entries: readonly (MapChangeEntry & Readonly<{ columns: readonly string[] }>)[];
+  /**
+   * The test files running the users, by a call or a request found (not by their text alone),
+   * or reading a column with SQL of their own, closest first: they run after the related tests.
+   */
+  tests: readonly Readonly<{ path: string; names: readonly string[]; why: string }>[];
+  /** Whether following the users' callers stopped at the trace's limits. */
   truncated: boolean;
 }>;
 

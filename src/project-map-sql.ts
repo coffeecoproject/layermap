@@ -87,7 +87,9 @@ export const mapSqlGroup = (file: string) => {
     : directory;
 };
 
-const holds = (group: string, file: string) => group === "." || file.startsWith(`${group}/`);
+/** Whether a file is in a migrations directory's group. */
+export const mapSqlHolds = (group: string, file: string) =>
+  group === "." || file.startsWith(`${group}/`);
 const depth = (group: string) => (group === "." ? 0 : group.split("/").length);
 
 /**
@@ -102,7 +104,7 @@ function nearest<T extends Readonly<{ group: string }>>(
   let best: T | undefined;
   let tied = false;
   for (const candidate of candidates) {
-    if (!holds(candidate.group, file)) continue;
+    if (!mapSqlHolds(candidate.group, file)) continue;
     if (!best || depth(candidate.group) > depth(best.group)) {
       best = candidate;
       tied = false;
@@ -316,6 +318,134 @@ export function mapDatabase(files: Readonly<Record<string, string>>): MapDatabas
     files: read,
   };
 }
+
+/**
+ * A migration's statement as a change check reads it: the 1-based lines it spans, and the tables
+ * and columns it changes (`columns` empty: the table as a whole), as the migration names them;
+ * `unfollowed` names a statement whose effect on the data is not worked out (an update, an index,
+ * a function), by its kind.
+ */
+export type MapMigrationStatement = Readonly<{
+  startLine: number;
+  endLine: number;
+  changes: readonly Readonly<{ table: string; columns: readonly string[] }>[];
+  unfollowed?: string;
+}>;
+
+// What leaves the data and its shape as they are: a transaction, a setting, a comment.
+const INERT = new Set(["TransactionStmt", "VariableSetStmt", "CommentStmt"]);
+// The alterations of a column, which name it; the rest (constraints and the like) are the table's.
+const COLUMN_COMMANDS = new Set([
+  "AT_AddColumn",
+  "AT_DropColumn",
+  "AT_AlterColumnType",
+  "AT_ColumnDefault",
+  "AT_SetNotNull",
+  "AT_DropNotNull",
+  "AT_SetExpression",
+  "AT_DropExpression",
+  "AT_AddIdentity",
+  "AT_DropIdentity",
+]);
+
+/** A migration file's statements, or undefined where Postgres does not parse it. */
+export function mapMigrationStatements(source: string): MapMigrationStatement[] | undefined {
+  const result = parsed(source);
+  if (!result) return undefined;
+  const at = utf16Offsets(source);
+  const bytes = Buffer.byteLength(source);
+  const breaks: number[] = [];
+  for (let index = source.indexOf("\n"); index >= 0; index = source.indexOf("\n", index + 1))
+    breaks.push(index);
+  const line = (offset: number) => {
+    let low = 0;
+    let high = breaks.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((breaks[middle] as number) < offset) low = middle + 1;
+      else high = middle;
+    }
+    return low + 1;
+  };
+  const statements: MapMigrationStatement[] = [];
+  for (const raw of result.stmts ?? []) {
+    const begin = typeof raw.stmt_location === "number" ? raw.stmt_location : 0;
+    const length = typeof raw.stmt_len === "number" && raw.stmt_len ? raw.stmt_len : bytes - begin;
+    // A statement's span starts where the one before it ended, comments and blank lines included.
+    const text = source.slice(at(begin), at(Math.min(begin + length, bytes)));
+    const lead = text.length - text.trimStart().length;
+    const startLine = line(at(begin) + lead);
+    const endLine = Math.max(startLine, line(at(Math.min(begin + length, bytes)) - 1));
+    const stmt = raw.stmt as Ast;
+    const [type] = Object.keys(stmt ?? {});
+    if (type === undefined || INERT.has(type)) continue;
+    const changes: { table: string; columns: string[] }[] = [];
+    const create = node(stmt, "CreateStmt");
+    const alter = node(stmt, "AlterTableStmt");
+    const rename = node(stmt, "RenameStmt");
+    const drop = node(stmt, "DropStmt");
+    if (create) {
+      const name = relationName(node(create.relation, "RangeVar") ?? (create.relation as Ast));
+      if (name !== undefined) changes.push({ table: name, columns: [] });
+    } else if (alter?.objtype === "OBJECT_TABLE") {
+      const name = relationName(alter.relation as Ast);
+      if (name !== undefined)
+        for (const command of list(alter.cmds)) {
+          const cmd = node(command, "AlterTableCmd");
+          const column =
+            cmd?.subtype === "AT_AddColumn"
+              ? node(cmd.def, "ColumnDef")?.colname
+              : COLUMN_COMMANDS.has(String(cmd?.subtype))
+                ? cmd?.name
+                : undefined;
+          changes.push({ table: name, columns: typeof column === "string" ? [column] : [] });
+        }
+    } else if (rename?.renameType === "OBJECT_TABLE" && typeof rename.newname === "string") {
+      const name = relationName(rename.relation as Ast);
+      const schema = (rename.relation as Ast | undefined)?.schemaname;
+      if (name !== undefined)
+        changes.push(
+          { table: name, columns: [] },
+          {
+            table:
+              typeof schema === "string" && schema !== "public"
+                ? `${schema}.${rename.newname}`
+                : rename.newname,
+            columns: [],
+          },
+        );
+    } else if (
+      rename?.renameType === "OBJECT_COLUMN" &&
+      typeof rename.subname === "string" &&
+      typeof rename.newname === "string"
+    ) {
+      const name = relationName(rename.relation as Ast);
+      if (name !== undefined)
+        changes.push({ table: name, columns: [rename.subname, rename.newname] });
+    } else if (drop?.removeType === "OBJECT_TABLE")
+      for (const object of list(drop.objects)) {
+        const name = dottedName(names(node(object, "List")?.items));
+        if (name !== undefined) changes.push({ table: name, columns: [] });
+      }
+    statements.push({
+      startLine,
+      endLine,
+      changes,
+      ...(changes.length
+        ? {}
+        : {
+            unfollowed: type
+              .replace(/Stmt$/u, "")
+              .replace(/(?<=[a-z])(?=[A-Z])/gu, " ")
+              .toLowerCase(),
+          }),
+    });
+  }
+  return statements;
+}
+
+/** The objects a name of a migration's means, of those of its directory: see named. */
+export const mapSqlNamed = named;
 
 /** What a statement reads or writes: a column, or a whole table (a row inserted or deleted). */
 export type MapSqlAccess = Readonly<{

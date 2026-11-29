@@ -20,6 +20,11 @@ import { type MapViewGraph, mapInnermost, mapIsModule } from "./project-map-view
 // Following a change up its callers to the entry points and tests that run it.
 
 export const CALLER_KINDS = new Set<MapRelation["kind"]>(["CALLS", "REFERENCES"]);
+/**
+ * The rank of a test related by weak evidence alone: a stretch of a route's path in its text, a
+ * member name on a receiver of unknown type, a support file's directory.
+ */
+export const WEAK_TEST_RANK = 3.5;
 /** The relations whose source names their target, which removing the target breaks. */
 export const NAMING_KINDS = new Set<MapRelation["kind"]>([
   "CALLS",
@@ -117,6 +122,8 @@ export class Tracer {
   private readonly known = new Map<string, Caller[]>();
   // Declarations a decorator maps to a route: entry points already, never "top of a chain".
   private readonly routes = new Set<string>();
+  // The declaration each entry point was last recorded through.
+  private readonly entryAt = new Map<string, string>();
   /** The declarations each route entry reaches the change through: its handlers. */
   readonly handlers = new Map<string, Set<string>>();
   /**
@@ -304,7 +311,7 @@ export class Tracer {
             call.path,
             this.name(this.graph.owner(call.from)),
             `may call ${this.graph.qualifiedName(reached.ref)} through a receiver of unknown type`,
-            3.5,
+            WEAK_TEST_RANK,
           );
     }
     // Declarations nothing calls are where the chains start: commands, jobs, framework-wired
@@ -717,6 +724,23 @@ export class Tracer {
     const known = this.entries.get(label);
     if (known && (known.certain || !certain)) return;
     this.entries.set(label, { label, route, chain, ...(site ? { site } : {}), certain });
+    this.entryAt.set(label, at.ref);
+  }
+
+  /** The declarations the trace started from that it reached an entry point through. */
+  origins(label: string): string[] {
+    const found: string[] = [];
+    const at = this.entryAt.get(label);
+    if (at === undefined) return found;
+    // Each declaration reached keeps the one below it on the first way there; a route's handlers
+    // may be several, each its own way down.
+    const below = this.entries.get(label)?.route ? [...(this.handlers.get(label) ?? [at])] : [at];
+    for (const ref of below) {
+      let step = this.reached.get(ref);
+      while (step?.via !== undefined) step = this.reached.get(step.via);
+      if (step && !found.includes(step.ref)) found.push(step.ref);
+    }
+    return found;
   }
 
   private area(ref: string, test: string, name: string | undefined) {
