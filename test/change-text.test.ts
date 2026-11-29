@@ -20,6 +20,7 @@ const changes: MapChanges = {
   ],
   quoted: [],
   stranded: { names: [] },
+  digest: "",
 };
 
 const impact = (entries: MapChangeImpact["entries"], unclear: MapUnclear[]): MapChangeImpact => ({

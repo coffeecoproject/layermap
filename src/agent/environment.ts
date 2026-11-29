@@ -128,8 +128,11 @@ const readAnalyzers = async (directory: string): Promise<LayerMapAnalyzers | und
     : { ...analyzers, java: { ...analyzers.java, ...discoverJavaRuntime() } };
 };
 
-/** Identity of the analyzer sources in a checkout: any edit gives another build directory. */
-const sourceDigest = async (): Promise<string> => {
+/**
+ * Identity of LayerMap's code: in a checkout its sources, so any edit gives another build directory
+ * and another check result; in a published package, whose code a version fixes, its manifest.
+ */
+export const sourceDigest = async (): Promise<string> => {
   const hash = createHash("sha256").update(await readFile(path.join(packageRoot, "package.json")));
   for (const part of ["src", "go-map", "java-map", "scripts"]) {
     const directory = path.join(packageRoot, part);

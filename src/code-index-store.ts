@@ -235,6 +235,20 @@ CREATE TABLE project_map_language_states (
 `;
 
 /**
+ * A change check's result, by the digest of what it read (the working version, the diff and the
+ * base commit) and how it was asked, so a check of the same inputs reads it rather than tracing
+ * again. It goes with the working version.
+ */
+export const CODE_INDEX_CHECK_RESULTS_MIGRATION = `
+CREATE TABLE project_map_check_results (
+  version_ref TEXT NOT NULL REFERENCES project_code_versions(version_ref) ON DELETE CASCADE,
+  result_key TEXT NOT NULL,
+  result_json TEXT NOT NULL CHECK (json_valid(result_json)),
+  PRIMARY KEY (version_ref, result_key)
+);
+`;
+
+/**
  * A file whose previous units a build links also has facts the build staged, or links to an
  * object the build no longer has, or the linked units do not fit the analysis, so a unit would
  * be wrong: the build is repeated without a parent.
@@ -754,6 +768,23 @@ export class CodeIndexStore {
     this.database
       .prepare("INSERT OR REPLACE INTO project_map_compile_results VALUES (?, ?, ?)")
       .run(version, key, canonicalJson(result));
+  }
+
+  /** The stored result of a change check of a version, if one was kept by that key. */
+  checkResult(version: string, key: string): unknown {
+    const row = this.database
+      .prepare(
+        "SELECT result_json FROM project_map_check_results WHERE version_ref = ? AND result_key = ?",
+      )
+      .get(version, key);
+    return row ? JSON.parse(String(row.result_json)) : undefined;
+  }
+
+  /** Keeps a change check's result of a version, by the digest of what it read and was asked. */
+  keepCheckResult(version: string, key: string, result: unknown): void {
+    this.database
+      .prepare("INSERT OR REPLACE INTO project_map_check_results VALUES (?, ?, ?)")
+      .run(version, key, JSON.stringify(result));
   }
 
   getVersion(version: string): CodeIndexVersion | undefined {

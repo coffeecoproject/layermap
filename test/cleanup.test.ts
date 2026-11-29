@@ -13,7 +13,7 @@ const DAY = 24 * 60 * 60 * 1000;
 // A map as schema 2 left it, before LayerMap recorded the versions processes hold.
 // A database from before schema 3, which had neither the holds nor the stored compiles.
 const BEFORE_HOLDS =
-  "DROP TABLE layermap_version_holds; DROP TABLE layermap_commit_versions; DROP TABLE project_map_compile_results; DROP TABLE project_map_language_states;";
+  "DROP TABLE layermap_version_holds; DROP TABLE layermap_commit_versions; DROP TABLE project_map_compile_results; DROP TABLE project_map_language_states; DROP TABLE project_map_check_results;";
 
 test("a project keeps its three most recent map versions as its files change", async (t) => {
   const { root, write } = await project(FILES);
@@ -62,7 +62,7 @@ test("a database from before versions were pruned is rewritten to return freed s
   old.close();
   const upgraded = openMapDatabase(file);
   try {
-    assert.equal(Number(upgraded.prepare("PRAGMA user_version").get()?.user_version), 4);
+    assert.equal(Number(upgraded.prepare("PRAGMA user_version").get()?.user_version), 5);
     assert.equal(Number(upgraded.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum), 2);
   } finally {
     upgraded.close();
@@ -81,6 +81,26 @@ test("a database from before versions were held gets the tables that hold them",
   t.after(() => map.close());
   const overview = await map.explore({ path: "." }, signal());
   assert.match(overview.text, /src\//u);
+});
+
+test("a database from before check results were kept gets the table that keeps them", async () => {
+  const file = path.join(await sandbox(), "map.sqlite");
+  openMapDatabase(file).close();
+  const old = new DatabaseSync(file);
+  old.exec("DROP TABLE project_map_check_results; PRAGMA user_version = 4;");
+  old.close();
+  const upgraded = openMapDatabase(file);
+  try {
+    assert.equal(Number(upgraded.prepare("PRAGMA user_version").get()?.user_version), 5);
+    assert.equal(
+      Number(
+        upgraded.prepare("SELECT count(*) AS count FROM project_map_check_results").get()?.count,
+      ),
+      0,
+    );
+  } finally {
+    upgraded.close();
+  }
 });
 
 test("the cache drops maps unused for 30 days, and a checkout drops other builds unused for a day", async () => {

@@ -48,6 +48,12 @@ export type MapChanges = Readonly<{
   quoted: readonly string[];
   /** Environment variables and configuration keys the diff removed that other files still use. */
   stranded: MapStrandedNames;
+  /**
+   * What git said of the working tree against the commit, as a digest: with the commit, it tells
+   * the content of every file git sees, which the working version leaves out for files it does not
+   * read (binary ones are known by size alone).
+   */
+  digest: string;
 }>;
 
 export type MapChangeEntry = Readonly<{

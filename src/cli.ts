@@ -10,6 +10,7 @@ import {
   projectDirectory,
   pruneCache,
   resolveAnalyzers,
+  sourceDigest,
 } from "./agent/environment";
 import { serveMcp } from "./agent/mcp";
 import { allowAgent, removeAgent, SETUP_AGENTS, type SetupAgent, setupAgent } from "./agent/setup";
@@ -119,6 +120,7 @@ async function main(argv: string[]): Promise<number> {
       project: directory,
       cacheDirectory: cache,
       analyzers: await resolveAnalyzers(cache, log),
+      codeDigest: await sourceDigest(),
     });
     await pruneCache(cache, map.project).catch((error: unknown) =>
       log(`LayerMap could not tidy its cache: ${String(error)}`),

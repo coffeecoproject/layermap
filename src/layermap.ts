@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { DatabaseSync, type DatabaseSyncInstance } from "@photostructure/sqlite";
 import { CodeIndex } from "./code-index";
 import {
+  CODE_INDEX_CHECK_RESULTS_MIGRATION,
   CODE_INDEX_COMPILE_RESULTS_MIGRATION,
   CODE_INDEX_CONTEXT_RESULTS_MIGRATION,
   CODE_INDEX_SCHEMA,
@@ -45,8 +46,9 @@ export type LayerMapAnalyzers = Readonly<{
 
 // 1: the map schema. 2: free pages are returned to the file system after old versions go. 3: the
 // versions each process is reading, and the version each commit was captured as. 4: compile
-// results by what the compile read, and what a language keeps of a build for the next.
-const SCHEMA_VERSION = 4;
+// results by what the compile read, and what a language keeps of a build for the next. 5: change
+// check results by what the check read and was asked.
+const SCHEMA_VERSION = 5;
 /** Versions kept per project: the current one and recent ones a rebuild can replay from. */
 const KEEP_VERSIONS = 3;
 /** Versions of commits kept as well: the bases the next change checks compare with. */
@@ -130,6 +132,7 @@ export function openMapDatabase(file: string): DatabaseSyncInstance {
             database.exec(sql);
         else if (current < 4) database.exec(CODE_INDEX_COMPILE_RESULTS_MIGRATION);
         if (current < 3) database.exec(LAYERMAP_TABLES);
+        if (current < 5) database.exec(CODE_INDEX_CHECK_RESULTS_MIGRATION);
         if (database.prepare("PRAGMA foreign_key_check").get())
           throw new ProjectEvidenceError("PROJECT_EVIDENCE_STORE_CORRUPT", false);
         database.exec(`PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
@@ -188,6 +191,12 @@ export type LayerMapOptions = Readonly<{
   analyzers: LayerMapAnalyzers;
   /** Largest view or result page, in bytes of its JSON form. */
   maxOutputBytes?: number;
+  /**
+   * A digest of LayerMap's own code, which a change check's result depends on beyond the map. Given,
+   * a check keeps its result for the next check of the same inputs by the same code; a host that
+   * cannot tell when its code changes leaves it out, and every check traces again.
+   */
+  codeDigest?: string;
 }>;
 
 /**
@@ -212,6 +221,7 @@ export class LayerMap {
     private readonly analyzer: string,
     private readonly budget: MapQueryOutputBudget,
     private readonly journal: string,
+    private readonly codeDigest: string | undefined,
   ) {}
 
   static async open(options: LayerMapOptions): Promise<LayerMap> {
@@ -246,6 +256,7 @@ export class LayerMap {
       analyzer.id,
       { maxBytes: options.maxOutputBytes ?? 96 * 1024, envelopeBytes: 0 },
       `${file}-wal`,
+      options.codeDigest,
     );
   }
 
@@ -531,6 +542,7 @@ export class LayerMap {
           ...(input.tests ? { tests: input.tests } : {}),
           ...(input.format ? { format: input.format } : {}),
           ...(input.phase ? { phase: input.phase } : {}),
+          ...(this.codeDigest ? { codeDigest: this.codeDigest } : {}),
         },
         signal,
       );

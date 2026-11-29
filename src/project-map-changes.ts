@@ -3,6 +3,7 @@ import path from "node:path";
 import type { CodeIndex } from "./code-index";
 import type { CodeIndexStore } from "./code-index-store";
 import type { CodeIndexSource } from "./code-index-types";
+import { digestValue } from "./digest";
 import {
   changedInBase,
   changedInWorkingTree,
@@ -491,6 +492,11 @@ export type MapChangeCheckInput = Readonly<{
   format?: "text" | "json";
   /** Told as each step of the check starts, for a host showing progress or timing it. */
   phase?: (phase: MapCheckPhase) => void;
+  /**
+   * A digest of the code running the check. Given, the result is kept with the working version for
+   * the next check of the same inputs, and read from there.
+   */
+  codeDigest?: string;
 }>;
 
 /**
@@ -562,6 +568,28 @@ export async function checkMapChanges(
     names: input.format !== "json",
   });
   await index.ensureIndex(working, signal);
+  // The working version and the diff against the commit are all the check reads of the directory:
+  // the files git sees are the commit's but for what the diff changed, and the working version
+  // holds the content of the untracked ones. A file that changed between the two reads makes a key
+  // no later directory has.
+  const key =
+    input.codeDigest === undefined
+      ? undefined
+      : digestValue({
+          operation: "CHECK",
+          code: input.codeDigest,
+          working,
+          base: input.base,
+          commit: changes.commit,
+          changes: changes.digest,
+          tests: input.tests ?? null,
+          format: input.format ?? "text",
+        });
+  const kept = key === undefined ? undefined : index.store.checkResult(working, key);
+  if (kept) {
+    const { data, text } = kept as { data: MapChangesData; text?: string };
+    return { data, text: text ?? JSON.stringify(data) };
+  }
   // The base map tells what the diff removed, and which existing tests it changed.
   const base = changes.files.some(
     (file) =>
@@ -615,14 +643,18 @@ export async function checkMapChanges(
     input.tests,
   );
   const data = mapChangesData(changes, impact, mapChangeEdges(links));
-  if (input.format === "json") return { text: JSON.stringify(data), data };
-  phase("REPORT");
-  return {
-    data,
-    text: mapChangesText(
+  let text: string;
+  // A git search stopped by its time or output limit says so in place of what it would find.
+  let searched = !changes.stranded.failed;
+  if (input.format === "json") text = JSON.stringify(data);
+  else {
+    phase("REPORT");
+    const clients = await mapRouteClients(project, index.store, working, impact, signal);
+    searched &&= !clients.failed;
+    text = mapChangesText(
       changes,
       impact,
-      await mapRouteClients(project, index.store, working, impact, signal),
+      clients,
       reusable(
         index.store,
         views,
@@ -634,8 +666,12 @@ export async function checkMapChanges(
       changes.files.length
         ? await compileBreaks(input, views, changes, base, until, signal, phase, baseVersion)
         : undefined,
-    ),
-  };
+    );
+  }
+  // What a deadline or limit cut short is not kept, as a later check may have the time to read it.
+  if (key !== undefined && searched && Date.now() <= until)
+    index.store.keepCheckResult(working, key, input.format === "json" ? { data } : { data, text });
+  return { text, data };
 }
 
 /**

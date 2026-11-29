@@ -1,6 +1,7 @@
 import { lstat, open, readFile } from "node:fs/promises";
 import path from "node:path";
 import { ProjectEvidenceError } from "./core";
+import { digestValue } from "./digest";
 import { GitCommandOutputLimitError, GitRunner } from "./git-runner";
 import { mapErasable, mapRuntimeLines } from "./project-map-change-runtime";
 import type { Hunk, Lines, MapChangedFile, MapChanges } from "./project-map-change-types";
@@ -107,6 +108,7 @@ export async function readMapChanges(
     .toString("utf8")
     .split("\0")
     .filter((path) => path && !inExcludedDirectory(path));
+  const tracked = files.length;
   for (const file of untracked)
     files.push({
       path: file,
@@ -129,7 +131,13 @@ export async function readMapChanges(
         gitOptions(project, signal),
       )
     : { names: [] };
-  return { base, commit, files, quoted: parsed.quoted, stranded };
+  // The diff as git printed it, which names each changed file's content by its blob, binary files
+  // and those the map does not capture among them, with the untracked files as the check took them.
+  const digest = digestValue({
+    diff,
+    untracked: files.slice(tracked).map((file) => [file.path, file.binary]),
+  });
+  return { base, commit, files, quoted: parsed.quoted, stranded, digest };
 }
 
 /** Each changed TypeScript file outside tests with the lines whose code changed once types are erased. */
