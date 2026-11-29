@@ -38,6 +38,7 @@ import {
   LIMITS,
   LIST,
   type MapChangedFile,
+  type MapChangedRunBy,
   type MapChangeEntry,
   type MapChangeImpact,
   type MapChanges,
@@ -287,6 +288,7 @@ export async function mapChangeImpact(
     });
   const untested =
     tests && (await untestedChanges(graph, tracer, memberCalls, starts, traced, tests, typeOnly));
+  const runBy = changedRunBy(tracer, starts, traced, typeOnly);
   supportTests(store, working, tracer);
 
   // What the diff took away, read in the base.
@@ -353,6 +355,7 @@ export async function mapChangeImpact(
     uncalled: taken?.uncalled ?? [],
     dependencies: newModuleDependencies(store, views, working, changes.files, links.files),
     ...(untested ? { untested } : {}),
+    runBy,
     truncated: tracer.truncated || untraced > 0,
   };
 }
@@ -380,21 +383,9 @@ async function untestedChanges(
   typeOnly: number,
 ): Promise<MapUntestedChanges> {
   const given = new Set(tests);
-  // The handlers of the routes these files request, with the files requesting each.
-  const handlers = (requests: ReadonlyMap<string, ReadonlySet<string>>, files: Set<string>) => {
-    const into = new Map<string, Set<string>>();
-    for (const [label, requesting] of requests)
-      for (const file of requesting)
-        if (files.has(file))
-          for (const ref of tracer.handlers.get(label) ?? [])
-            into.set(ref, (into.get(ref) ?? new Set()).add(file));
-    return into;
-  };
-  // The routes each test file requests: found, or named by one whose requests the map does not read.
-  const requested = new Map<string, Set<string>>();
-  for (const found of [tracer.requests, tracer.mentions])
-    for (const [label, files] of found)
-      requested.set(label, new Set([...(requested.get(label) ?? []), ...files]));
+  const handlers = (requests: ReadonlyMap<string, ReadonlySet<string>>, files: Set<string>) =>
+    routeHandlers(tracer, requests, files);
+  const requested = requestedRoutes(tracer);
   const routes = [...requested]
     .filter(([, files]) => [...files].some((file) => given.has(file)))
     .map(([label]) => label);
@@ -420,22 +411,26 @@ async function untestedChanges(
   );
   // The test files running each unreached declaration, of these files, by these requests.
   const runBy = (files: Set<string>, requests: ReadonlyMap<string, ReadonlySet<string>>) => {
-    const by = unreached.length
-      ? tracer.reach(refs, files, handlers(requests, files), true).by
-      : new Map<string, Set<string>>();
+    const { calls, routes } = unreached.length
+      ? tracer.reach(refs, files, handlers(requests, files), true)
+      : { calls: new Map<string, Set<string>>(), routes: new Map<string, Set<string>>() };
     return unreached.flatMap((at) => {
-      const running = new Set((starts[at]?.refs ?? []).flatMap((ref) => [...(by.get(ref) ?? [])]));
+      const running = new Set(
+        (starts[at]?.refs ?? []).flatMap((ref) => [
+          ...(calls.get(ref) ?? []),
+          ...(routes.get(ref) ?? []),
+        ]),
+      );
       return running.size
         ? [
             {
               declaration: changed[at] ?? "",
-              tests: [...running].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)),
+              tests: closestFirst(tracer, running),
             },
           ]
         : [];
     });
   };
-  const rank = (file: string) => tracer.tests.get(file)?.rank ?? Number.POSITIVE_INFINITY;
   // The project's other related tests that run what the given ones do not: by a call, or by
   // requesting a route above it.
   const others = new Set([...tracer.tests.keys()].filter((file) => !given.has(file)));
@@ -449,6 +444,70 @@ async function untestedChanges(
     routes: throughRoutes.length ? routes.sort() : [],
     missing: tests.filter((test) => !graph.objectsAt(test).length),
     truncated: unreached.length > 0 && (truncated || above.truncated),
+  };
+}
+
+// The routes each test file requests: found, or named by one whose requests the map does not read.
+function requestedRoutes(tracer: Tracer) {
+  const requested = new Map<string, Set<string>>();
+  for (const found of [tracer.requests, tracer.mentions])
+    for (const [label, files] of found)
+      requested.set(label, new Set([...(requested.get(label) ?? []), ...files]));
+  return requested;
+}
+
+// The handlers of the routes these files request, with the files requesting each.
+function routeHandlers(
+  tracer: Tracer,
+  requests: ReadonlyMap<string, ReadonlySet<string>>,
+  files: ReadonlySet<string>,
+) {
+  const into = new Map<string, Set<string>>();
+  for (const [label, requesting] of requests)
+    for (const file of requesting)
+      if (files.has(file))
+        for (const ref of tracer.handlers.get(label) ?? [])
+          into.set(ref, (into.get(ref) ?? new Set()).add(file));
+  return into;
+}
+
+// Test files as the related tests are listed: by rank, then by path.
+const closestFirst = (tracer: Tracer, files: Iterable<string>) => {
+  const rank = (file: string) => tracer.tests.get(file)?.rank ?? Number.POSITIVE_INFINITY;
+  return [...files].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+};
+
+// The related tests running each changed declaration that runs, judged as untestedChanges judges
+// the given tests, for all of them at once: callers are followed through test code too, so a test
+// is named wherever its code reaches the declaration, whichever other tests it is chosen with.
+function changedRunBy(
+  tracer: Tracer,
+  starts: readonly ChangeStart[],
+  changed: readonly string[],
+  typeOnly: number,
+): MapChangedRunBy {
+  const related = new Set(tracer.tests.keys());
+  const { calls, routes, truncated } = tracer.reach(
+    starts.flatMap((start) => start.refs),
+    related,
+    routeHandlers(tracer, requestedRoutes(tracer), related),
+    true,
+    true,
+  );
+  const files = (by: ReadonlyMap<string, ReadonlySet<string>>, refs: readonly string[]) =>
+    new Set(refs.flatMap((ref) => [...(by.get(ref) ?? [])]));
+  return {
+    changed: starts.map((start, at) => {
+      const calling = files(calls, start.refs);
+      const requesting = [...files(routes, start.refs)].filter((file) => !calling.has(file));
+      return {
+        declaration: changed[at] ?? "",
+        calls: closestFirst(tracer, calling),
+        routes: closestFirst(tracer, requesting),
+      };
+    }),
+    typeOnly,
+    truncated,
   };
 }
 
@@ -517,6 +576,8 @@ export type MapChangesData = Readonly<{
   truncated: boolean;
   /** With test files given, the changed code they do not run. */
   untested?: MapUntestedChanges;
+  /** The related tests running each changed declaration: see MapChangedRunBy. */
+  runBy: MapChangedRunBy;
   /** How the change alters which files import and call which, for a program keeping boundaries. */
   edges: MapChangeEdges;
 }>;
@@ -540,6 +601,7 @@ export function mapChangesData(
     checkByHand: impact.unclear.map(({ text }) => text),
     truncated: impact.truncated,
     ...(impact.untested ? { untested: impact.untested } : {}),
+    runBy: impact.runBy,
     edges,
   };
 }
@@ -563,15 +625,15 @@ export async function checkMapChanges(
     phase(then);
     return version;
   };
+  const json = input.format === "json";
   phase("DIFF");
-  const changes = await readMapChanges(project, input.base, signal, {
-    names: input.format !== "json",
-  });
+  const changes = await readMapChanges(project, input.base, signal, { names: !json });
   await index.ensureIndex(working, signal);
   // The working version and the diff against the commit are all the check reads of the directory:
   // the files git sees are the commit's but for what the diff changed, and the working version
   // holds the content of the untracked ones. A file that changed between the two reads makes a key
-  // no later directory has.
+  // no later directory has. The text's title names the base as it was written, so the text is kept
+  // by that; the data is kept by the commit alone, and names the base as this check was given it.
   const key =
     input.codeDigest === undefined
       ? undefined
@@ -579,7 +641,7 @@ export async function checkMapChanges(
           operation: "CHECK",
           code: input.codeDigest,
           working,
-          base: input.base,
+          base: json ? null : input.base,
           commit: changes.commit,
           changes: changes.digest,
           tests: input.tests ?? null,
@@ -588,7 +650,9 @@ export async function checkMapChanges(
   const kept = key === undefined ? undefined : index.store.checkResult(working, key);
   if (kept) {
     const { data, text } = kept as { data: MapChangesData; text?: string };
-    return { data, text: text ?? JSON.stringify(data) };
+    if (text !== undefined) return { data, text };
+    const named = { ...data, base: changes.base };
+    return { data: named, text: JSON.stringify(named) };
   }
   // The base map tells what the diff removed, and which existing tests it changed.
   const base = changes.files.some(
@@ -646,7 +710,7 @@ export async function checkMapChanges(
   let text: string;
   // A git search stopped by its time or output limit says so in place of what it would find.
   let searched = !changes.stranded.failed;
-  if (input.format === "json") text = JSON.stringify(data);
+  if (json) text = JSON.stringify(data);
   else {
     phase("REPORT");
     const clients = await mapRouteClients(project, index.store, working, impact, signal);
@@ -670,7 +734,7 @@ export async function checkMapChanges(
   }
   // What a deadline or limit cut short is not kept, as a later check may have the time to read it.
   if (key !== undefined && searched && Date.now() <= until)
-    index.store.keepCheckResult(working, key, input.format === "json" ? { data } : { data, text });
+    index.store.keepCheckResult(working, key, json ? { data } : { data, text });
   return { text, data };
 }
 

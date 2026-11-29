@@ -127,6 +127,40 @@ export type MapChangeImpact = Readonly<{
   dependencies: readonly MapModuleDependency[];
   /** With test files given, the changed code they do not run as far as the map follows. */
   untested?: MapUntestedChanges;
+  /** The related tests running each changed declaration. */
+  runBy: MapChangedRunBy;
+  truncated: boolean;
+}>;
+
+/**
+ * Which related tests run each changed declaration, so a program choosing some of them can tell
+ * what its choice leaves unrun without checking again with those files as `tests`.
+ *
+ * For test files S chosen from the related tests, judged as `untested` judges them for S:
+ * - a declaration with a file of S in `calls` is run by S;
+ * - one with files of S in `routes` alone is one `untested.throughRoutes` names;
+ * - one with no file of S in either is one `untested.changed` names.
+ * `typeOnly` is `untested.typeOnly`: those declarations are not listed, as nothing new runs.
+ * What `untested` adds beyond that (the tests outside S that run what S does not, the entry points
+ * above it, the requests whose paths are not worked out) takes a check with S given.
+ */
+export type MapChangedRunBy = Readonly<{
+  /**
+   * Each changed declaration whose code changed (not those changing types alone; past the trace's
+   * limit of changed declarations, which `incomplete` then names, the rest are not followed or
+   * listed), labeled as `untested` labels them.
+   * `calls`: the related test files whose code calls it, directly or through other code, other
+   * tests' code included. `routes`: those not in `calls` requesting, or where the map does not read
+   * their requests naming a stretch of the path of, a route whose handler is it or calls it. Both
+   * closest first, as `tests` lists them; both empty when no related test is found to run it.
+   */
+  changed: readonly Readonly<{
+    declaration: string;
+    calls: readonly string[];
+    routes: readonly string[];
+  }>[];
+  typeOnly: number;
+  /** Whether following callers stopped at the trace's limits, so a test above them is not named. */
   truncated: boolean;
 }>;
 

@@ -480,24 +480,29 @@ export class Tracer {
    * code (their module-scope code counts, and other test code is passed through); "route" when it
    * does not, but one of the handlers is the declaration or calls it. Callers are followed from all
    * the declarations at once, as the trace follows them, and what reaches a caller reaches what it
-   * calls. `by` names, for each declaration reached, the files that run it: those calling it, and
+   * calls. For each declaration reached, `calls` names the files whose code calls it, and `routes`
    * those requesting a route of a handler it is or that calls it. Steps from a handler up to the
    * code registering its route are not followed where `heldOnly` is given and the trace held them:
-   * that code runs the route only for tests requesting it.
+   * that code runs the route only for tests requesting it. With `through`, callers in the files are
+   * followed on as well, so a file calling another one's code that calls a declaration runs it too.
    */
   reach(
     refs: readonly string[],
     files: ReadonlySet<string>,
     handlers: ReadonlyMap<string, ReadonlySet<string>>,
     heldOnly = false,
+    through = false,
   ): {
     how: Map<string, "call" | "route">;
-    by: Map<string, Set<string>>;
+    calls: Map<string, Set<string>>;
+    routes: Map<string, Set<string>>;
     truncated: boolean;
   } {
     const how = new Map<string, "call" | "route">();
-    const by = new Map<string, Set<string>>();
-    const runBy = (ref: string, file: string) => by.set(ref, (by.get(ref) ?? new Set()).add(file));
+    const calls = new Map<string, Set<string>>();
+    const routes = new Map<string, Set<string>>();
+    const runBy = (by: Map<string, Set<string>>, ref: string, file: string) =>
+      by.set(ref, (by.get(ref) ?? new Set()).add(file));
     const held = new Set(
       heldOnly
         ? [...this.held.values()].flatMap((steps) =>
@@ -516,15 +521,15 @@ export class Tracer {
         const requesting = handlers.get(current);
         if (requesting) {
           how.set(current, "route");
-          for (const file of requesting) runBy(current, file);
+          for (const file of requesting) runBy(routes, current, file);
         }
         for (const caller of this.callers(current)) {
           if (held.has(`${current}\u0000${caller.ref}`)) continue;
           const file = this.graph.object(caller.ref).anchor.path;
           if (files.has(file)) {
             how.set(current, "call");
-            runBy(current, file);
-            continue;
+            runBy(calls, current, file);
+            if (!through) continue;
           }
           const callees = below.get(caller.ref);
           if (callees) callees.push(current);
@@ -541,30 +546,33 @@ export class Tracer {
       }
       frontier = next;
     }
-    // A call reaches down first, so a declaration a route also reaches still counts as called.
+    // A call reaches down first, and over what a route reached (a handler called through other
+    // code), so a declaration a route also reaches still counts as called.
     for (const kind of ["call", "route"] as const) {
       const pending = [...how].filter(([, found]) => found === kind).map(([ref]) => ref);
       for (let ref = pending.pop(); ref !== undefined; ref = pending.pop())
         for (const callee of below.get(ref) ?? [])
-          if (!how.has(callee)) {
+          if (kind === "call" ? how.get(callee) !== "call" : !how.has(callee)) {
             how.set(callee, kind);
             pending.push(callee);
           }
     }
     // What runs a caller runs what it calls.
-    const pending = [...by.keys()];
-    for (let ref = pending.pop(); ref !== undefined; ref = pending.pop()) {
-      const running = by.get(ref) ?? new Set<string>();
-      for (const callee of below.get(ref) ?? []) {
-        const known = by.get(callee) ?? new Set<string>();
-        const before = known.size;
-        for (const file of running) known.add(file);
-        if (known.size === before) continue;
-        by.set(callee, known);
-        pending.push(callee);
+    for (const by of [calls, routes]) {
+      const pending = [...by.keys()];
+      for (let ref = pending.pop(); ref !== undefined; ref = pending.pop()) {
+        const running = by.get(ref) ?? new Set<string>();
+        for (const callee of below.get(ref) ?? []) {
+          const known = by.get(callee) ?? new Set<string>();
+          const before = known.size;
+          for (const file of running) known.add(file);
+          if (known.size === before) continue;
+          by.set(callee, known);
+          pending.push(callee);
+        }
       }
     }
-    return { how, by, truncated };
+    return { how, calls, routes, truncated };
   }
 
   callers(ref: string): Caller[] {

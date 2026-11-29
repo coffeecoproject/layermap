@@ -36,6 +36,7 @@ const impact = (entries: MapChangeImpact["entries"], unclear: MapUnclear[]): Map
   removedRoutes: [],
   uncalled: [],
   dependencies: [],
+  runBy: { changed: [], typeOnly: 0, truncated: false },
   truncated: false,
 });
 

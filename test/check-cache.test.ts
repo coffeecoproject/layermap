@@ -71,13 +71,36 @@ test("a check of the inputs an earlier one read gives the result that one kept",
   assert.deepEqual(again.data.checkByHand, ["kept"]);
   assert.equal(again.text, JSON.stringify(marked));
 
-  // Other tests, another format or another base are other checks.
+  // Other tests or another format are other checks.
   await map.checkChanges({ format: "json", tests: ["test/store.test.ts"] }, signal());
   await map.checkChanges({}, signal());
-  await map.checkChanges({ format: "json", base: "main" }, signal());
-  assert.equal(kept().length, 4);
+  assert.equal(kept().length, 3);
   const text = await map.checkChanges({}, signal());
   assert.match(text.text, /src\/store\.ts/u);
+});
+
+test("the data of a check is kept by the commit its base names, however the base is written", async (t) => {
+  const { root } = await changed();
+  const { map, kept, rewrite } = await open(root, "code-1");
+  t.after(() => map.close());
+  const commit = (await run("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim();
+
+  const first = await map.checkChanges({ format: "json" }, signal());
+  rewrite(JSON.stringify({ data: { ...first.data, checkByHand: ["kept"] } }));
+  for (const base of ["main", commit, commit.slice(0, 10)]) {
+    const again = await map.checkChanges({ format: "json", base }, signal());
+    assert.deepEqual(again.data.checkByHand, ["kept"]);
+    // The data names the base as this check was given it.
+    assert.equal(again.data.base, base);
+    assert.equal(JSON.parse(again.text).base, base);
+  }
+  assert.equal(kept().length, 1);
+
+  // The text's title names the base as it was written, so each spelling is a check of its own.
+  const text = await map.checkChanges({ base: "main" }, signal());
+  assert.match(text.text, /against main /u);
+  await map.checkChanges({ base: commit }, signal());
+  assert.equal(kept().length, 3);
 });
 
 test("a change of a file the map knows by its size alone is another check", async (t) => {
