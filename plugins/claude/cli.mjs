@@ -224,7 +224,14 @@ async function update() {
   if (!existsSync(manifest(latest))) await install(latest);
   await starts(latest);
   writeFileSync(`${chosen}.${process.pid}`, `${latest}\n`);
-  renameSync(`${chosen}.${process.pid}`, chosen);
+  try {
+    renameSync(`${chosen}.${process.pid}`, chosen);
+  } catch (error) {
+    // Windows refuses to rename over a file another launcher has open, as one that has just named
+    // the same version may still be reading it.
+    rmSync(`${chosen}.${process.pid}`, { force: true });
+    if (current() !== latest) throw error;
+  }
 }
 
 // The machine's version, updating first when it has none this can run, unless told not to.
