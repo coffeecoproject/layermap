@@ -110,8 +110,8 @@ const invalid = (): never => {
   throw new ProjectEvidenceError("PROJECT_MAP_PROTOCOL_INVALID", false);
 };
 
-// Byte offsets become UTF-16 offsets of the admitted text.
-function utf16Offsets(text: string): (byte: number) => number {
+/** Byte offsets of a text's UTF-8 encoding as UTF-16 offsets of the text. */
+export function utf16Offsets(text: string): (byte: number) => number {
   const bytes = Buffer.byteLength(text);
   if (bytes === text.length) return (byte) => byte;
   const table = new Int32Array(bytes + 1);

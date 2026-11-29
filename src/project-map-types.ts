@@ -34,6 +34,9 @@ export const MapObjectKindSchema = z.enum([
   "PROPERTY",
   "VARIABLE",
   "ENUM",
+  // A database table and its columns, as the project's migrations create them.
+  "TABLE",
+  "COLUMN",
 ]);
 export const MapRelationKindSchema = z.enum([
   "CONTAINS",
@@ -119,6 +122,15 @@ export const MapRelationSchema = z
         "COMPILER_LIBRARY",
         "OUTSIDE_SOURCE_CONTEXT",
         "SOURCE_DECLARATION_UNMAPPED",
+        // SQL the code runs: parts of its text the map cannot work out, text that is no Postgres
+        // statement, a table or column the migrations do not create (or create more than one of
+        // that the code may mean), and views, functions and triggers whose own reads and writes
+        // the map does not follow.
+        "SQL_DYNAMIC",
+        "SQL_NOT_PARSED",
+        "DATA_NOT_IN_SCHEMA",
+        "DATA_AMBIGUOUS",
+        "DATABASE_OBJECT_NOT_FOLLOWED",
       ])
       .optional(),
   })
@@ -142,10 +154,22 @@ export const MapNoteSchema = z
     entityRef: z.string().min(1),
     // ROUTE_REQUEST: a request a test sends, written as a route is ("POST /items/{}"), its path
     // as code computes it; unknown parts are "{}", and a path not worked out is "{}" alone.
-    kind: z.enum(["SOURCE_DOCUMENTATION", "STATE_WRITE", "CONTRACT_DECLARATION", "ROUTE_REQUEST"]),
+    // SQL_STATEMENT: the SQL a call runs, as code computes it, with MAP_SQL_UNKNOWN for each part not
+    // worked out. A compiler worker reports it; the analysis turns it into the declaration's reads
+    // and writes of tables and columns before the map stores it.
+    kind: z.enum([
+      "SOURCE_DOCUMENTATION",
+      "STATE_WRITE",
+      "CONTRACT_DECLARATION",
+      "ROUTE_REQUEST",
+      "SQL_STATEMENT",
+    ]),
     text: z.string(),
     anchor: MapAnchorSchema,
     truncated: z.boolean(),
+    // SQL_STATEMENT: the route whose handler runs the SQL, which its reads and writes carry as a
+    // call there does.
+    route: z.string().min(1).max(256).optional(),
   })
   .strict();
 export type MapNote = z.infer<typeof MapNoteSchema>;
@@ -334,6 +358,9 @@ export const mapRunnableTest = (file: string) =>
   /_test\.(?:go|py)$|(?:^|\/)test_[^/]*\.py$|(?:\.(?:test|spec)|\.e2e-spec|(?:^|\/)__tests__\/.*)\.[cm]?[jt]sx?$|(?:^|\/)(?:Test|IT)[A-Z]\w*\.(?:java|kt)$|(?:Test|Tests|TestCase|IT|ITCase)\.(?:java|kt)$/u.test(
     file,
   );
+
+/** What stands in an SQL_STATEMENT note's text for a part of the SQL the map cannot work out. */
+export const MAP_SQL_UNKNOWN = "\u{F8FF}";
 
 /** Database migrations and schemas: written once and kept as they ran, whatever they repeat. */
 export const MAP_MIGRATION_PATH = /(?:^|\/)migrations?\/|\.sql$/iu;

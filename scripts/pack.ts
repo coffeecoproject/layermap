@@ -41,9 +41,9 @@ await build({
   platform: "node",
   target: "node22",
   // The typescript dependency brings the compiler for the user's platform, the SQLite package its
-  // prebuilt binary, and esbuild, which the change check erases types with, its own; all stay
-  // outside.
-  external: ["typescript", "typescript/*", "@photostructure/sqlite", "esbuild"],
+  // prebuilt binary, esbuild, which the change check erases types with, its own, and libpg-query
+  // the Postgres parser it loads beside it; all stay outside.
+  external: ["typescript", "typescript/*", "@photostructure/sqlite", "esbuild", "libpg-query"],
   banner: {
     js: '#!/usr/bin/env node\nimport { createRequire as layermapCreateRequire } from "node:module"; const require = layermapCreateRequire(import.meta.url);',
   },
@@ -118,6 +118,7 @@ await writeFile(
         "@photostructure/sqlite": source.dependencies["@photostructure/sqlite"],
         typescript: source.dependencies.typescript,
         esbuild: source.dependencies.esbuild,
+        "libpg-query": source.dependencies["libpg-query"],
       },
       homepage: "https://github.com/coffeecoproject/layermap",
       repository: { type: "git", url: "git+https://github.com/coffeecoproject/layermap.git" },

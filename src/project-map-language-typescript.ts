@@ -14,6 +14,7 @@ import type {
   MapLanguageAnalyzer,
   MapLanguageSession,
 } from "./project-map-language";
+import { mapDatabaseOf, mapSqlPath } from "./project-map-language-sql";
 import { miniprogramConfiguration, miniprogramTemplateOf } from "./project-map-miniprogram";
 import {
   installedMapParserResources,
@@ -26,14 +27,19 @@ import {
   MapReferenceBatchSchema,
   type MapReferenceRequest,
 } from "./project-map-reference-types";
+import { mapSqlRelations } from "./project-map-sql";
 import { type MapAnalysis, MapAnalysisSchema, type MapWorkerInput } from "./project-map-types";
 
 export const TYPESCRIPT_MAP_LANGUAGE: MapLanguage = Object.freeze({
-  id: "typescript-7.0.2-map-v35",
+  id: "typescript-7.0.2-map-v36",
   claims: (path: string) => /\.[cm]?[jt]sx?$/u.test(path),
   readsRequests: true,
+  // Migrations too: the tables and columns the code's SQL reads and writes are theirs.
   reads: (path: string) =>
-    path.endsWith(".json") || path.endsWith(".wxml") || path === "pnpm-workspace.yaml",
+    path.endsWith(".json") ||
+    path.endsWith(".wxml") ||
+    path === "pnpm-workspace.yaml" ||
+    mapSqlPath(path),
   create: () => new TypeScriptMapAnalyzer(),
 });
 
@@ -198,8 +204,20 @@ export class TypeScriptMapAnalyzer implements MapLanguageAnalyzer {
   }
 
   async analyze(session: MapLanguageSession, signal: AbortSignal): Promise<void> {
-    const { entries, texts: unitTexts, observe, installed } = session;
-    const byPath = new Map(session.readable.map((entry) => [entry.path, entry]));
+    const { entries, observe, installed } = session;
+    // The migrations give the tables the SQL of the code reads and writes, which the analysis of
+    // each context works out from what its compile reports; the compiler never reads them.
+    const readable = session.readable.filter((entry) => !mapSqlPath(entry.path));
+    const migrations = session.readable.filter((entry) => mapSqlPath(entry.path));
+    const unitTexts: Record<string, string> = Object.create(null);
+    for (const entry of readable) unitTexts[entry.path] = session.texts[entry.path] as string;
+    const database = await mapDatabaseOf(
+      Object.fromEntries(migrations.map((entry) => [entry.path, session.texts[entry.path] ?? ""])),
+    );
+    const databaseDigest = digestValue(
+      migrations.map((entry) => [entry.path, entry.contentDigest ?? null]),
+    );
+    const byPath = new Map(readable.map((entry) => [entry.path, entry]));
     const inventory = [...byPath.keys()];
     const inventorySet = new Set(inventory);
     const parsed = new Set<string>();
@@ -272,6 +290,7 @@ export class TypeScriptMapAnalyzer implements MapLanguageAnalyzer {
           inventory,
           workspace,
           installed: installed.digest,
+          database: databaseDigest,
         },
         files: [
           ...workspace.configurationFiles,
@@ -313,7 +332,7 @@ export class TypeScriptMapAnalyzer implements MapLanguageAnalyzer {
         const analysis = await (first ?? build(input, signal));
         first = undefined;
         validateMapAnalysis(analysis, input);
-        if (!analysis.requiredFiles.length) return analysis;
+        if (!analysis.requiredFiles.length) return mapSqlRelations(analysis, database);
         const required = analysis.requiredFiles.map((path) => {
           const entry = byPath.get(path);
           if (!entry || Object.hasOwn(texts, path))
@@ -337,7 +356,7 @@ export class TypeScriptMapAnalyzer implements MapLanguageAnalyzer {
     // else, so the previous map's result stands while they are the same, as they are when only
     // other languages' files changed.
     const configurationKey = digestValue({
-      files: session.readable.map((entry) => [entry.path, entry.contentDigest ?? null]),
+      files: readable.map((entry) => [entry.path, entry.contentDigest ?? null]),
       installed: installed.digest,
     });
     const kept = session.kept === undefined ? undefined : KeptDiscoverySchema.parse(session.kept);
@@ -352,7 +371,7 @@ export class TypeScriptMapAnalyzer implements MapLanguageAnalyzer {
     const shape: MapCodeShape = {
       installed: installed.digest,
       files: new Map(
-        session.readable.map((entry) => {
+        readable.map((entry) => {
           const digest = entry.contentDigest ?? null;
           const before = last?.shape.files.get(entry.path);
           return [
@@ -433,7 +452,7 @@ export class TypeScriptMapAnalyzer implements MapLanguageAnalyzer {
         signal,
         discovered.projects.map((project) => project.rootFiles.length),
       );
-      const orphaned = session.readable.filter(
+      const orphaned = readable.filter(
         (entry) =>
           this.claims(entry.path) && !parsed.has(entry.path) && !syntaxFailed.has(entry.path),
       );

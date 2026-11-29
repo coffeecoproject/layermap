@@ -11,7 +11,15 @@ const corrupt = (): never => {
   throw new ProjectEvidenceError("PROJECT_EVIDENCE_STORE_CORRUPT", false);
 };
 const MODULE_KINDS = new Set<MapObject["kind"]>(["FILE", "PACKAGE", "CONFIG"]);
-const MEMBER_CONTAINERS = new Set<MapObject["kind"]>(["CLASS", "INTERFACE", "TYPE", "ENUM"]);
+const MEMBER_CONTAINERS = new Set<MapObject["kind"]>([
+  "CLASS",
+  "INTERFACE",
+  "TYPE",
+  "ENUM",
+  "TABLE",
+]);
+// Declarations a container's members are: methods and fields, and a table's columns.
+const MEMBER_KINDS = new Set<MapObject["kind"]>(["METHOD", "PROPERTY", "COLUMN"]);
 
 export const mapIsModule = (object: Pick<MapObject, "kind">) => MODULE_KINDS.has(object.kind);
 
@@ -27,6 +35,8 @@ export const MAP_KIND_LETTERS: Readonly<Record<MapObject["kind"], string>> = Obj
   PROPERTY: "p",
   VARIABLE: "v",
   ENUM: "e",
+  TABLE: "table",
+  COLUMN: "column",
 });
 
 type Lines = Readonly<{ anchor: Readonly<{ startLine: number; endLine: number }> }>;
@@ -153,7 +163,7 @@ export class MapViewGraph {
       const parentRef = this.parent(object.id);
       const parent = parentRef === undefined ? undefined : this.object(parentRef);
       if (!parent || mapIsModule(parent)) result = true;
-      else if (object.kind !== "METHOD" && object.kind !== "PROPERTY") result = false;
+      else if (!MEMBER_KINDS.has(object.kind)) result = false;
       else if (MEMBER_CONTAINERS.has(parent.kind)) result = this.isAddressable(parent);
       else if (parent.kind !== "VARIABLE") result = false;
       else {

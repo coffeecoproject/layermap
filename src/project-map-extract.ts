@@ -70,6 +70,7 @@ import { MapPathFolder } from "./project-map-route-paths";
 import { decoratorRoute, registeredRoute } from "./project-map-routes";
 import { mapSourceFiles } from "./project-map-source-files";
 import { MapSourcePositions } from "./project-map-source-positions";
+import { MapSqlSites } from "./project-map-sql-sites";
 import {
   MAP_RELATION_PRIORITY,
   type MapAnalysis,
@@ -303,6 +304,7 @@ export async function extractProjectMap(
   };
 
   const folder = new MapPathFolder(input.syntaxOnly ? undefined : project);
+  const sqlSites = new MapSqlSites(input.syntaxOnly ? undefined : project);
   trace.phase = "SOURCE_FILES";
   for await (const { file, path, syntaxErrors, exports } of mapSourceFiles(project, input, trace)) {
     if (!file) {
@@ -323,6 +325,7 @@ export async function extractProjectMap(
     const state = moduleStateNames(file);
     trace.phase = "COMPUTED_PATHS";
     const paths = await folder.file(file, mapTestPath(path));
+    const sql = await sqlSites.file(file);
     trace.phase = "TRAVERSAL";
     const stack: {
       node: Node;
@@ -375,6 +378,18 @@ export async function extractProjectMap(
           } as const;
           collect.note(note);
         }
+      }
+      const statement = sql.get(node);
+      if (statement !== undefined) {
+        const route = registeredRoute(node, "CALLS", paths.registered);
+        collect.note({
+          entityRef: item.execution.id,
+          kind: "SQL_STATEMENT",
+          text: statement,
+          anchor: anchor(node, file),
+          truncated: false,
+          ...(route ? { route } : {}),
+        });
       }
       const requested = paths.requested.get(node);
       if (requested)

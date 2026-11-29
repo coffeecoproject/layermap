@@ -37,12 +37,15 @@ const kindWeight: Readonly<Record<MapObject["kind"], number>> = {
   TYPE: 500,
   ENUM: 450,
   FILE: 350,
+  TABLE: 500,
   PROPERTY: 250,
   VARIABLE: 250,
+  COLUMN: 250,
   PACKAGE: 100,
   CONFIG: 100,
 };
 const declarationKinds = new Set<MapObject["kind"]>([
+  "TABLE",
   "CLASS",
   "ENUM",
   "FUNCTION",

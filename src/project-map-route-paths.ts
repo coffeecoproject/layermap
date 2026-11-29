@@ -1,8 +1,6 @@
 import {
   type Identifier,
   isArrowFunction,
-  isAsExpression,
-  isAwaitExpression,
   isBinaryExpression,
   isBlock,
   isCallExpression,
@@ -12,13 +10,10 @@ import {
   isMethodDeclaration,
   isModuleBlock,
   isNewExpression,
-  isNoSubstitutionTemplateLiteral,
   isObjectLiteralExpression,
-  isParenthesizedExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isPropertyDeclaration,
-  isSatisfiesExpression,
   isShorthandPropertyAssignment,
   isSourceFile,
   isSpreadAssignment,
@@ -26,7 +21,6 @@ import {
   isTemplateExpression,
   isVariableDeclaration,
   type Node,
-  NodeFlags,
   type ObjectLiteralExpression,
   type SourceFile,
   SyntaxKind,
@@ -38,9 +32,10 @@ import {
   type Type,
   TypeFlags,
 } from "typescript/unstable/async";
+import { MapConstantText, mapUnwrapValue } from "./project-map-constant-text";
 import { mapInNodeModules } from "./project-map-installed";
 import { mapSymbolTarget } from "./project-map-resolution";
-import { constDeclaration, httpMethod } from "./project-map-routes";
+import { httpMethod } from "./project-map-routes";
 import { mapTestPath } from "./project-map-types";
 import { mapRelativePath } from "./project-map-virtual-files";
 
@@ -81,15 +76,7 @@ const CLIENT_WORDS = new Set([
 const URL_TYPES = new Set(["URL", "Request"]);
 const REQUEST_TYPES = new Set(["Request"]);
 
-const unwrap = (node: Node): Node =>
-  isParenthesizedExpression(node) ||
-  isAsExpression(node) ||
-  isSatisfiesExpression(node) ||
-  isAwaitExpression(node)
-    ? unwrap(node.expression)
-    : node;
-const literal = (node: Node) =>
-  isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node) ? node.text : undefined;
+const unwrap = mapUnwrapValue;
 const computed = (node: Node) => {
   const inner = unwrap(node);
   return (
@@ -179,11 +166,10 @@ type Request = {
 };
 
 export class MapPathFolder {
-  private readonly symbols = new Map<number, Promise<string | undefined>>();
-  // Constants being worked out: one met again while its value is worked out refers to itself,
-  // through imports, and has none.
-  private readonly folding = new Set<number>();
-  constructor(private readonly project: Project | undefined) {}
+  private readonly text: MapConstantText;
+  constructor(private readonly project: Project | undefined) {
+    this.text = new MapConstantText(project, MAX);
+  }
 
   /** The computed registration paths of a file and, for a test file, the requests it sends. */
   async file(file: SourceFile, test: boolean): Promise<MapFilePaths> {
@@ -447,68 +433,9 @@ export class MapPathFolder {
    * The string an expression gives: literals, template strings and + joined from them and from
    * const declarations. Loosely, a part nothing gives is a parameter; otherwise there is none.
    */
-  async fold(node: Node, loose: boolean, depth: number): Promise<string | undefined> {
-    if (depth > 8) return undefined;
-    node = unwrap(node);
-    const text = literal(node);
-    if (text !== undefined) return text.length <= MAX ? text : undefined;
-    const part = async (child: Node) =>
-      (await this.fold(child, false, depth + 1)) ?? (loose ? MAP_PATH_PARAMETER : undefined);
-    let joined: string | undefined;
-    if (isTemplateExpression(node)) {
-      joined = node.head.text;
-      for (const span of node.templateSpans) {
-        const value = await part(span.expression);
-        if (value === undefined) return undefined;
-        joined += value + span.literal.text;
-      }
-    } else if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.PlusToken) {
-      const left = await part(node.left);
-      const right = left === undefined ? undefined : await part(node.right);
-      if (left === undefined || right === undefined) return undefined;
-      joined = left + right;
-    } else if (isIdentifier(node)) return this.constant(node, depth);
-    return joined !== undefined && joined.length <= MAX ? joined : undefined;
-  }
-
-  // The value of the const declaration a name refers to: one in scope in its file, else the one
-  // the compiler resolves it to, through imports.
-  private async constant(
-    name: Node & { text: string },
-    depth: number,
-  ): Promise<string | undefined> {
-    const local = constDeclaration(name);
-    if (local) return this.fold(local, false, depth + 1);
-    if (!this.project) return undefined;
-    const named = await this.project.checker.getSymbolAtLocation(name);
-    if (!named) return undefined;
-    const symbol = await mapSymbolTarget(this.project, named);
-    const id = symbol.id;
-    if (this.folding.has(id)) return undefined;
-    const known = this.symbols.get(id);
-    if (known) return known;
-    const handle = symbol.declarations.length === 1 ? symbol.declarations[0] : undefined;
-    const project = this.project;
-    const value = (async () => {
-      this.folding.add(id);
-      try {
-        const declaration = handle && (await handle.resolve(project));
-        if (
-          !declaration ||
-          !isVariableDeclaration(declaration) ||
-          !declaration.initializer ||
-          !(declaration.parent.flags & NodeFlags.Const)
-        )
-          return undefined;
-        // The value kept is the constant's own, whatever depth it is first met at: the depth
-        // bounds an expression's nesting, and folding marks the constants met through imports.
-        return await this.fold(declaration.initializer, false, 0);
-      } finally {
-        this.folding.delete(id);
-      }
-    })();
-    this.symbols.set(id, value);
-    return value;
+  /** A path's text, with MAP_PATH_PARAMETER for parts not worked out where it is loose. */
+  fold(node: Node, loose: boolean, depth: number): Promise<string | undefined> {
+    return this.text.fold(node, loose ? MAP_PATH_PARAMETER : undefined, depth);
   }
 }
 

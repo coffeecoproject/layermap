@@ -16,6 +16,7 @@ export const mapIsShape = (object: Pick<MapObject, "kind" | "execution">) =>
   KINDS.has(object.kind) && object.execution !== "CLOSURE";
 
 const TYPE_KINDS = new Set<MapObject["kind"]>(["TYPE", "INTERFACE"]);
+const DATA_KINDS = new Set<MapObject["kind"]>(["TABLE", "COLUMN"]);
 
 /**
  * A declaration for the compiler alone: a type or interface, or a member of one that holds no code
@@ -23,6 +24,8 @@ const TYPE_KINDS = new Set<MapObject["kind"]>(["TYPE", "INTERFACE"]);
  * type checker judges it. A member with code of its own (a default method, a constant's value) runs.
  */
 export function mapTypeOnly(graph: MapViewGraph, ref: string): boolean {
+  // A table or column runs nothing either: what the code reading and writing it does is the code's.
+  if (DATA_KINDS.has(graph.object(ref).kind)) return true;
   for (let at: string | undefined = ref; at !== undefined; at = graph.parent(at)) {
     const object = graph.object(at);
     if (TYPE_KINDS.has(object.kind)) return true;

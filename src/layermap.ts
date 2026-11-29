@@ -26,6 +26,7 @@ import { mapInstalledDigest } from "./project-map-installed";
 import { GoMapAnalyzer } from "./project-map-language-go";
 import { JavaMapAnalyzer } from "./project-map-language-java";
 import { PythonMapAnalyzer } from "./project-map-language-python";
+import { SqlMapAnalyzer } from "./project-map-language-sql";
 import { TypeScriptMapAnalyzer } from "./project-map-language-typescript";
 import { mapReferenceNavigation } from "./project-map-navigation";
 import type { JavaMapResources, MapParserResources } from "./project-map-process";
@@ -245,6 +246,7 @@ export class LayerMap {
       new GoMapAnalyzer(go),
       new PythonMapAnalyzer(python),
       new JavaMapAnalyzer(java),
+      new SqlMapAnalyzer(),
     ]);
     return new LayerMap(
       project,

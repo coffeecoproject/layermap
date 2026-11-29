@@ -22,6 +22,7 @@
   "dependencies": {
     "@photostructure/sqlite": "3.3.0",
     "esbuild": "0.28.1",
+    "libpg-query": "18.2.4",
     "pyright-root": "github:microsoft/pyright#a28cce4077d87b80bead12de809f79845e39c8ba",
     "typescript": "7.0.2",
     "vscode-jsonrpc": "9.0.3",

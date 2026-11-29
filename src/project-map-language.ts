@@ -2,6 +2,7 @@ import type { ProjectEvidenceRevisionFileEntryV1 } from "./core";
 import { GO_MAP_LANGUAGE } from "./project-map-language-go";
 import { JAVA_MAP_LANGUAGE } from "./project-map-language-java";
 import { PYTHON_MAP_LANGUAGE } from "./project-map-language-python";
+import { SQL_MAP_LANGUAGE } from "./project-map-language-sql";
 import { TYPESCRIPT_MAP_LANGUAGE } from "./project-map-language-typescript";
 import type {
   MapDiagnostics,
@@ -117,6 +118,7 @@ export const MAP_LANGUAGES: readonly MapLanguage[] = Object.freeze([
   GO_MAP_LANGUAGE,
   PYTHON_MAP_LANGUAGE,
   JAVA_MAP_LANGUAGE,
+  SQL_MAP_LANGUAGE,
 ]);
 
 export const mapAnalyzerSuite = (languages: readonly Pick<MapLanguageClaim, "id">[]) =>

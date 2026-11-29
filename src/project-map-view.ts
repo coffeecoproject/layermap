@@ -782,12 +782,14 @@ const OUTGOING: Readonly<Partial<Record<MapRelation["kind"], string>>> = {
   CALLS: "calls",
   REFERENCES: "uses as value",
   WRITES: "writes",
+  READS: "reads",
   IMPORTS: "imports",
 };
 const INCOMING: Readonly<Partial<Record<MapRelation["kind"], string>>> = {
   CALLS: "called by",
   REFERENCES: "used as value by",
   WRITES: "written by",
+  READS: "read by",
   EXTENDS: "extended by",
   IMPLEMENTS: "implemented by",
   DECORATED_BY: "decorates",

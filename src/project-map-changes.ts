@@ -201,7 +201,8 @@ export async function mapChangeImpact(
         });
       }
     }
-    if (analyzed && topLevel && file.status !== "ADDED") topLevelChanged(file.path);
+    // A file whose effects are not mapped (a migration's tables and columns are) is said so already.
+    if (analyzed && topLevel && file.status !== "ADDED" && !kind) topLevelChanged(file.path);
     // A file's importers back up its callers: tests that import it, even without a mapped call.
     importerTests(graph, objects, tracer, importers);
     sameDirectoryTests(pathIndex(), file.path, tracer);
