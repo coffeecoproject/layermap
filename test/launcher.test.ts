@@ -294,10 +294,12 @@ test("two launchers starting with nothing installed both start the latest, from 
     npm_config_registry: served.url,
     MARKER: path.join(directory, "marker.jsonl"),
   };
-  const statuses = await Promise.all(
-    ["a", "b"].map(async () => (await finish(server, directory, env)).status),
+  const finished = await Promise.all(["a", "b"].map(() => finish(server, directory, env)));
+  assert.deepEqual(
+    finished.map((launcher) => launcher.status),
+    [0, 0],
+    finished.map((launcher) => launcher.stderr).join("\n"),
   );
-  assert.deepEqual(statuses, [0, 0]);
   assert.deepEqual((await readdir(path.join(cache, "versions"))).sort(), [
     "2.0.0",
     "current",

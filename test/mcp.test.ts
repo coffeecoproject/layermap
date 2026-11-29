@@ -5,7 +5,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { MapCallRecord } from "../src/agent/call-log";
 import { projectDirectory } from "../src/agent/environment";
@@ -559,7 +559,7 @@ test("a retired server answers the calls it has and then ends", async () => {
 });
 
 test("a retired server's process ends with nothing left to answer", async () => {
-  const cli = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "src", "cli.ts");
+  const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
   const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), cli, "mcp"], {
     cwd: await sandbox(),
     stdio: ["pipe", "pipe", "inherit"],
