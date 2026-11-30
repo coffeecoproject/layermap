@@ -293,7 +293,7 @@ function layermap(pi) {
     if (server && !server.dead) return server;
     starting ??= (async () => {
       const next = new MapServer(cwd);
-      const tools = await next.start("0.1.62");
+      const tools = await next.start("0.1.63");
       for (const tool of tools) {
         if (registered.has(tool.name)) continue;
         registered.add(tool.name);
