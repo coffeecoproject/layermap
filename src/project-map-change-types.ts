@@ -148,16 +148,17 @@ export type MapDataImpact = Readonly<{
   /**
    * Each column (table.column) or table written or changed, named with the directory whose
    * migrations create it; `at`: the changed lines writing or changing it; `users`: the code
-   * reading it (a migration's: using it); `gone`: the migrations no longer have it, and `users` is
+   * reading it, with SQL or by comparing its value in the rows a query gives, as the type the
+   * code declares for them says (a migration's: using it); `gone`: the migrations no longer have it, and `users` is
    * the code still naming it; `runBy`: the test files running the users, as `runBy` of the change
    * names them (by a call, through other code and other tests' code included, or by requesting a
-   * route above them), or reading the column with SQL of their own, closest first. Unlike `tests`,
+   * route above them), or reading the column themselves, closest first. Unlike `tests`,
    * it keeps the related tests of the change, so a program choosing tests can tell whether the
    * ones it chose run any code reading the column.
    * `values`: the strings the SQL on the changed lines writes into the column, where it spells
    * them out or the type of a parameter it is given lets it be only some of those the column may
-   * hold; `comparing`: those of `users` whose SQL compares the column with one of them (a
-   * state the change sets, and the code checking for it).
+   * hold; `comparing`: those of `users` comparing the column with one of them, in SQL or in
+   * code (a state the change sets, and the code checking for it).
    */
   columns: readonly Readonly<{
     column: string;
@@ -172,7 +173,7 @@ export type MapDataImpact = Readonly<{
   entries: readonly (MapChangeEntry & Readonly<{ columns: readonly string[] }>)[];
   /**
    * The test files running the users, by a call or a request found (not by their text alone),
-   * or reading a column with SQL of their own, closest first: they run after the related tests.
+   * or reading a column themselves, closest first: they run after the related tests.
    */
   tests: readonly Readonly<{ path: string; names: readonly string[]; why: string }>[];
   /** Whether following the users' callers stopped at the trace's limits. */

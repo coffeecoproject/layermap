@@ -807,7 +807,7 @@ function spelledLabel(graph: MapViewGraph, relation: MapRelation, incoming: bool
   const statement = graph.relationsFrom([relation.from]);
   if (relation.kind === "READS") {
     if (statement.some((other) => other.kind === "WRITES" && same(other))) return null;
-    return `${incoming ? "read" : "reads"} (compared with ${spelled(relation.values ?? [])})${incoming ? " by" : ""}`;
+    return `${incoming ? "read" : "reads"} (compared with ${spelled(relation.values ?? [])}${relation.row ? " in code, as a row's value" : ""})${incoming ? " by" : ""}`;
   }
   const guard = statement.find((other) => other.kind === "READS" && same(other))?.values;
   const values = [

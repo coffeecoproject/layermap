@@ -564,9 +564,16 @@ export type MapSqlIssue = Readonly<{
   reason: NonNullable<MapRelation["unresolvedReason"]>;
   target: string;
 }>;
+/** A column of a table a statement gives back, under the name it gives it. */
+export type MapSqlResult = Readonly<{ table: MapSqlTable; column: MapSqlColumn }>;
+/**
+ * `results`: the rows' columns that are a table's, by their names: the items of its outermost
+ * SELECT, or of its RETURNING, that are a column (cast or not) or every column of a table.
+ */
 export type MapSqlStatement = Readonly<{
   accesses: readonly MapSqlAccess[];
   issues: readonly MapSqlIssue[];
+  results: ReadonlyMap<string, MapSqlResult>;
 }>;
 
 // A part of the text not worked out stands in the parsed statement as a name of its own, or as
@@ -649,8 +656,17 @@ export function mapSqlStatement(
     (dynamic ? parsed(source.replaceAll(MAP_SQL_UNKNOWN, " ")) : undefined);
   if (!result) {
     issue(statementKind, "SQL_NOT_PARSED", "SQL the map does not parse as Postgres");
-    return { accesses: [], issues: [...issues.values()] };
+    return { accesses: [], issues: [...issues.values()], results: new Map() };
   }
+  // The statement whose rows the call gets: the one it runs alone.
+  const statements = result.stmts ?? [];
+  const top = statements.length === 1 ? Object.values(statements[0]?.stmt ?? {})[0] : undefined;
+  // A name given two columns, or a column and something else, is neither's.
+  const results = new Map<string, MapSqlResult | null>();
+  const give = (name: string, given: MapSqlResult | null) => {
+    const known = results.get(name);
+    results.set(name, known === undefined || known?.column === given?.column ? given : null);
+  };
   const access = (kind: MapSqlAccess["kind"], table: MapSqlTable, column?: MapSqlColumn) =>
     accesses.set(`${kind}\0${column?.ref ?? table.ref}`, {
       kind,
@@ -884,6 +900,37 @@ export function mapSqlStatement(
     }
     return scope;
   };
+  // The items of the rows a statement gives back, walked as its other expressions are.
+  const gives = (items: unknown, scope: Scope) => {
+    for (const item of list(items)) {
+      const target = node(item, "ResTarget");
+      if (!target) continue;
+      let value = target.val;
+      for (let cast = node(value, "TypeCast"); cast; cast = node(value, "TypeCast"))
+        value = cast.arg;
+      const ref = node(value, "ColumnRef");
+      const named = typeof target.name === "string" ? target.name : undefined;
+      const fields = list(ref?.fields);
+      if (ref && fields.some((field) => node(field, "A_Star"))) {
+        const qualifier = fields.map(text).slice(0, -1).at(-1);
+        const ranges = qualifier === undefined ? scope.ranges : [find(scope, qualifier)];
+        for (const range of ranges)
+          for (const column of range?.table?.columns.values() ?? [])
+            give(column.name, { table: range?.table as MapSqlTable, column });
+        continue;
+      }
+      const name = named ?? (ref ? text(fields.at(-1)) : undefined);
+      if (name === undefined) continue;
+      const column = ref ? columnRef(ref, scope) : undefined;
+      const range =
+        column &&
+        [...ranges(scope)].find((item) => item.table?.columns.get(column.name) === column);
+      give(name, column && range?.table ? { table: range.table, column } : null);
+    }
+  };
+  function* ranges(scope: Scope | undefined) {
+    for (let at = scope; at; at = at.parent) yield* at.ranges;
+  }
   const select = (statement: Ast, parent: Scope | undefined) => {
     if (statement.op && statement.op !== "SETOP_NONE") {
       const outer = statement.withClause ? withScope(statement.withClause, parent) : parent;
@@ -914,6 +961,7 @@ export function mapSqlStatement(
       if (typeof name === "string") outputs.add(name);
     }
     for (const key of ["groupClause", "sortClause"]) walk(statement[key], { ...scope, outputs });
+    if (statement === top) gives(statement.targetList, scope);
   };
   const target = (statement: Ast, parent: Scope | undefined) => {
     const around = statement.withClause ? withScope(statement.withClause, parent) : parent;
@@ -928,12 +976,13 @@ export function mapSqlStatement(
     };
     return { table, scope, around };
   };
-  const returning = (statement: Ast, scope: Scope) =>
-    walk(
+  const returning = (statement: Ast, scope: Scope) => {
+    const items =
       node(statement.returningClause, "ReturningClause")?.exprs ??
-        (statement.returningClause as Ast | undefined)?.exprs,
-      scope,
-    );
+      (statement.returningClause as Ast | undefined)?.exprs;
+    walk(items, scope);
+    if (statement === top) gives(items, scope);
+  };
   const assignments = (targets: unknown, table: MapSqlTable | undefined, scope: Scope) => {
     for (const item of list(targets)) {
       const assignment = node(item, "ResTarget");
@@ -1052,7 +1101,7 @@ export function mapSqlStatement(
     for (const child of Object.values(body))
       if (child && typeof child === "object") walk(child, scope);
   }
-  for (const raw of result.stmts ?? []) walk(raw.stmt, undefined);
+  for (const raw of statements) walk(raw.stmt, undefined);
   return {
     accesses: [...accesses].map(([key, item]) => {
       const values = [...(spelled.get(key) ?? [])];
@@ -1065,6 +1114,9 @@ export function mapSqlStatement(
       };
     }),
     issues: [...issues.values()],
+    results: new Map(
+      [...results].flatMap(([name, given]) => (given ? [[name, given] as const] : [])),
+    ),
   };
 }
 
@@ -1099,14 +1151,19 @@ function typedValues(
     : undefined;
 }
 
+const WORKED = new Set<MapNote["kind"]>(["SQL_STATEMENT", "VALUE_COMPARISON"]);
+
 /**
  * A context's analysis with the SQL its code runs turned into the reads and writes of the
  * migrations' tables and columns, from the declaration running it at the call; what is not worked
- * out is an unresolved relation saying why. The SQL itself is not kept.
+ * out is an unresolved relation saying why. The code comparing a property of the rows a query
+ * gives, as the type the call declares for them says, reads the column the query gives it. The
+ * SQL and the comparisons themselves are not kept.
  */
 export function mapSqlRelations(analysis: MapAnalysis, database: MapDatabase): MapAnalysis {
   const statements = analysis.notes.filter((note) => note.kind === "SQL_STATEMENT");
-  if (!statements.length) return analysis;
+  const comparisons = analysis.notes.filter((note) => note.kind === "VALUE_COMPARISON");
+  if (!statements.length && !comparisons.length) return analysis;
   const relations = [...analysis.relations];
   const seen = new Set(relations.map((relation) => relation.id));
   const add = (relation: Omit<MapRelation, "id">) => {
@@ -1115,8 +1172,18 @@ export function mapSqlRelations(analysis: MapAnalysis, database: MapDatabase): M
     seen.add(id);
     relations.push({ ...relation, id });
   };
+  // The columns the rows' properties hold, by the keys the properties are known by.
+  const held = new Map<string, Map<string, MapSqlResult>>();
   for (const note of statements) {
     const found = mapSqlStatement(note.text, database, note.anchor.path);
+    for (const { name, keys } of note.row ?? []) {
+      const given = found.results.get(name);
+      if (!given) continue;
+      for (const key of keys) {
+        const columns = held.get(key) ?? new Map<string, MapSqlResult>();
+        held.set(key, columns.set(given.column.ref, given));
+      }
+    }
     const route = note.route ? { argument: note.route } : {};
     for (const access of found.accesses) {
       const { kind, table, column } = access;
@@ -1148,9 +1215,25 @@ export function mapSqlRelations(analysis: MapAnalysis, database: MapDatabase): M
         ...route,
       });
   }
+  for (const note of comparisons) {
+    const columns = new Map<string, MapSqlResult>();
+    for (const key of note.keys ?? [])
+      for (const [ref, given] of held.get(key) ?? []) columns.set(ref, given);
+    for (const { table, column } of columns.values())
+      add({
+        from: note.entityRef,
+        to: column.ref,
+        kind: "READS",
+        anchor: note.anchor,
+        target: `${table.name}.${column.name}`,
+        basis: "TYPE_RESOLVED",
+        ...mapSqlValues(note.values),
+        row: true,
+      });
+  }
   return {
     ...analysis,
     relations,
-    notes: analysis.notes.filter((note) => note.kind !== "SQL_STATEMENT"),
+    notes: analysis.notes.filter((note) => !WORKED.has(note.kind)),
   };
 }

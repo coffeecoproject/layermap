@@ -128,6 +128,9 @@ export const MapRelationSchema = z
     // A write whose values include those the type of a parameter given in the code lets it be:
     // fewer than the column may hold, but not spelled out.
     typed: z.literal(true).optional(),
+    // A read of a column's value the code holds, not the SQL: the code compares a property of the
+    // rows a query gives, as the type it declares for them says, with `values`.
+    row: z.literal(true).optional(),
     basis: z.enum(["TYPE_RESOLVED", "SYNTAX_DECLARED", "UNRESOLVED"]),
     unresolvedReason: z
       .enum([
@@ -178,6 +181,11 @@ export const MapNoteSchema = z
       "CONTRACT_DECLARATION",
       "ROUTE_REQUEST",
       "SQL_STATEMENT",
+      // VALUE_COMPARISON: the code comparing a property (`text`) with strings (`values`), with the
+      // keys MapRowValues knows the property by. A compiler worker reports it; the analysis turns
+      // it into reads of the columns the rows' properties of those keys hold, before the map
+      // stores it.
+      "VALUE_COMPARISON",
     ]),
     text: z.string(),
     anchor: MapAnchorSchema,
@@ -190,6 +198,17 @@ export const MapNoteSchema = z
     parameters: z
       .array(z.array(z.string().max(MAP_VALUE_LENGTH)).max(MAP_VALUES).nullable())
       .optional(),
+    // SQL_STATEMENT: the properties allowing strings of the type the call declares for its rows,
+    // with their keys.
+    row: z
+      .array(
+        z
+          .object({ name: z.string().min(1).max(256), keys: z.array(z.string().min(1)).min(1) })
+          .strict(),
+      )
+      .optional(),
+    values: MapValuesSchema.optional(),
+    keys: z.array(z.string().min(1)).min(1).optional(),
   })
   .strict();
 export type MapNote = z.infer<typeof MapNoteSchema>;

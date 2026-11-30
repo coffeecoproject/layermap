@@ -68,6 +68,7 @@ import { MapOutputCollector } from "./project-map-output";
 import { MapTargetResolver } from "./project-map-resolution";
 import { MapPathFolder } from "./project-map-route-paths";
 import { decoratorRoute, registeredRoute } from "./project-map-routes";
+import { MapRowValues } from "./project-map-row-values";
 import { mapSourceFiles } from "./project-map-source-files";
 import { MapSourcePositions } from "./project-map-source-positions";
 import { MapSqlSites } from "./project-map-sql-sites";
@@ -305,6 +306,7 @@ export async function extractProjectMap(
 
   const folder = new MapPathFolder(input.syntaxOnly ? undefined : project);
   const sqlSites = new MapSqlSites(input.syntaxOnly ? undefined : project);
+  const rowValues = new MapRowValues(input.syntaxOnly ? undefined : project);
   trace.phase = "SOURCE_FILES";
   for await (const { file, path, syntaxErrors, exports } of mapSourceFiles(project, input, trace)) {
     if (!file) {
@@ -326,6 +328,7 @@ export async function extractProjectMap(
     trace.phase = "COMPUTED_PATHS";
     const paths = await folder.file(file, mapTestPath(path));
     const sql = await sqlSites.file(file);
+    const comparisons = await rowValues.comparisons(file);
     trace.phase = "TRAVERSAL";
     const stack: {
       node: Node;
@@ -390,8 +393,20 @@ export async function extractProjectMap(
           truncated: false,
           ...(route ? { route } : {}),
           ...(statement.parameters ? { parameters: statement.parameters } : {}),
+          ...(statement.row ? { row: statement.row } : {}),
         });
       }
+      const comparison = comparisons.get(node);
+      if (comparison)
+        collect.note({
+          entityRef: item.execution.id,
+          kind: "VALUE_COMPARISON",
+          text: comparison.text,
+          anchor: anchor(node, file),
+          truncated: false,
+          values: comparison.values,
+          keys: comparison.keys,
+        });
       const requested = paths.requested.get(node);
       if (requested)
         collect.note({

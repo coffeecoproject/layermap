@@ -199,3 +199,82 @@ export async function spread(db: Db, id: number) {
     assert.ok(computed?.includes(`, ${name} f`), `${name}\n${text}`);
   assert.ok(!text.includes('compared with "起草中"'), text);
 });
+
+test("code comparing a state of the rows a query gives reads the column, as the type it declares for them says", async (t) => {
+  const { root } = await project({
+    "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] }),
+    ...MIGRATIONS,
+    "src/modules/sales/rows.ts": `type Db = { query<T>(sql: string, values?: unknown[]): Promise<{ rows: T[] }> };
+
+export type Status = "起草中" | "已签署" | "已撤回";
+type Row = { id: number; status: Status; mode: string | null; label: string };
+const ROW_SQL = 'select c.id, c.status::text as status, c.mode, c.id::text as label from contract c';
+
+async function load(db: Db, id: number) {
+  return (await db.query<Row>(\`\${ROW_SQL} where c.id = $1\`, [id])).rows[0];
+}
+
+export async function canSign(db: Db, id: number) {
+  const row = await load(db, id);
+  return row?.status === "起草中" && row.mode !== "框架";
+}
+
+// Copied into another object, the state keeps its type's name.
+type View = { status: Status; title: string };
+export async function view(db: Db, id: number): Promise<View> {
+  const row = await load(db, id);
+  return { status: row!.status, title: row!.label };
+}
+
+const OPEN = ["起草中", "已撤回"];
+export function open(v: View) {
+  return OPEN.includes(v.status);
+}
+
+export function describe(v: View) {
+  switch (v.status) {
+    case "已签署":
+      return "signed";
+  }
+  return v.title === "x";
+}
+
+// The same strings written out again, and a property of the same name no query gives, are not it.
+type Other = { status: "起草中" | "已签署" | "已撤回" };
+export function other(o: Other) {
+  return o.status === "已签署";
+}
+`,
+  });
+  const map = await openMap(root);
+  t.after(() => map.close());
+  await map.refresh(signal());
+  const incoming = async (name: string, path = "20260101000000_sales") =>
+    JSON.stringify(
+      await map.explore(
+        {
+          path: `src/modules/sales/migrations/${path}.sql`,
+          name,
+          direction: "INCOMING",
+          depth: 1,
+        },
+        signal(),
+      ),
+    ).replaceAll('\\"', '"');
+  const status = await incoming("contract.status");
+  for (const expected of [
+    'read (compared with "起草中" in code, as a row\'s value) by src/modules/sales/rows.ts: canSign',
+    'read (compared with "起草中" | "已撤回" in code, as a row\'s value) by src/modules/sales/rows.ts: open',
+    'read (compared with "已签署" in code, as a row\'s value) by src/modules/sales/rows.ts: describe',
+  ])
+    assert.ok(status.includes(expected), `${expected}\n${status}`);
+  assert.ok(!status.includes("rows.ts: other"), status);
+  // A property of the declared rows needs no union of strings to be the column's.
+  assert.ok(
+    (await incoming("contract.mode", "20260102000000_sales_withdraw")).includes(
+      'read (compared with "框架" in code, as a row\'s value) by src/modules/sales/rows.ts: canSign',
+    ),
+  );
+  // Copied into a property of another type that no union of strings names, it is not followed.
+  assert.ok(!(await incoming("contract.id")).includes("describe"));
+});

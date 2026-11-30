@@ -1,4 +1,5 @@
 import {
+  type CallExpression,
   isArrayLiteralExpression,
   isCallExpression,
   isIdentifier,
@@ -11,14 +12,10 @@ import {
   type SourceFile,
   type TaggedTemplateExpression,
 } from "typescript/unstable/ast";
-import {
-  type Project,
-  type StringLiteralType,
-  type Type,
-  TypeFlags,
-} from "typescript/unstable/async";
+import type { Project } from "typescript/unstable/async";
 import { MapConstantText, mapUnwrapValue } from "./project-map-constant-text";
-import { MAP_SQL_UNKNOWN, MAP_VALUE_LENGTH, MAP_VALUES } from "./project-map-types";
+import { MapRowValues, mapStringLiterals } from "./project-map-row-values";
+import { MAP_SQL_UNKNOWN } from "./project-map-types";
 
 // The SQL a file's code runs: the text given to a driver's query method (pg's query, a database's
 // prepare or execute, knex's raw, postgres.js's unsafe), or written in an sql`` template, as code
@@ -38,32 +35,15 @@ const WRITES = /\b(?:insert|update|merge)\b/iu;
 /**
  * The SQL a site runs, and for each of its parameters in turn ($1 first) the strings its type lets
  * it be, where that is a union of string literals: null for one that may be another value, and
- * none past a spread, whose parameters' places are not known.
+ * none past a spread, whose parameters' places are not known. `row`: the properties allowing
+ * strings of the type a call declares for the rows it gets (query<Row>), with the keys
+ * MapRowValues knows them by.
  */
 export type MapSqlSite = Readonly<{
   text: string;
   parameters?: (string[] | null)[];
+  row?: { name: string; keys: string[] }[];
 }>;
-
-// The strings a type lets a value be: its string literals, none for null and undefined; undefined
-// where it may be another value, or more strings than the map keeps.
-async function literals(type: Type | undefined): Promise<string[] | undefined> {
-  if (!type) return undefined;
-  if (type.flags & TypeFlags.StringLiteral) {
-    const { value } = type as StringLiteralType;
-    return value.length <= MAP_VALUE_LENGTH ? [value] : undefined;
-  }
-  if (type.flags & (TypeFlags.Null | TypeFlags.Undefined)) return [];
-  if (!type.isUnionType()) return undefined;
-  const found = new Set<string>();
-  for (const part of await type.getTypes()) {
-    const values = await literals(part);
-    if (!values) return undefined;
-    for (const value of values) found.add(value);
-  }
-  // In an order of their own: a union's is the compiler's.
-  return found.size <= MAP_VALUES ? [...found].sort() : undefined;
-}
 
 const sqlTag = (node: TaggedTemplateExpression) => {
   const tag = mapUnwrapValue(node.tag);
@@ -80,8 +60,10 @@ const statement = (text: string) =>
 
 export class MapSqlSites {
   private readonly text: MapConstantText;
+  private readonly rows: MapRowValues;
   constructor(private readonly project: Project | undefined) {
     this.text = new MapConstantText(project, MAX, MAP_SQL_UNKNOWN);
+    this.rows = new MapRowValues(project);
   }
 
   /** The calls and sql`` templates of a file that run SQL, with its text and its parameters. */
@@ -108,10 +90,25 @@ export class MapSqlSites {
         ? await this.tagged(value)
         : await this.text.fold(value);
       if (text === undefined || !statement(text)) continue;
-      sites.set(site, { text });
+      const row = isCallExpression(site) ? await this.row(site) : undefined;
+      sites.set(site, { text, ...(row?.length ? { row } : {}) });
       if (WRITES.test(text)) given.set(site, this.given(site));
     }
     return this.typed(sites, given);
+  }
+
+  // The properties allowing strings of the type a call declares for its rows, with their keys.
+  private async row(call: CallExpression) {
+    const declared = call.typeArguments?.[0];
+    if (!this.project || !declared) return undefined;
+    const type = await this.project.checker.getTypeFromTypeNode(declared);
+    if (!type) return undefined;
+    const properties = await this.project.checker.getPropertiesOfType(type);
+    const keys = await this.rows.keys(properties, true);
+    return properties.flatMap((property, index) => {
+      const known = keys[index];
+      return known ? [{ name: property.name, keys: known }] : [];
+    });
   }
 
   // The values a site gives its parameters, in turn: the items of a call's array up to a spread,
@@ -146,7 +143,7 @@ export class MapSqlSites {
     const nodes = [...given.values()].flat();
     if (!this.project || !nodes.length) return sites;
     const types = await this.project.checker.getTypeAtLocation(nodes);
-    const values = await Promise.all(types.map(literals));
+    const values = await Promise.all(types.map(mapStringLiterals));
     let at = 0;
     for (const [site, items] of given) {
       const parameters = items.map(() => values[at++] ?? null);
