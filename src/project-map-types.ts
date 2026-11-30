@@ -125,6 +125,9 @@ export const MapRelationSchema = z
     // with; and a write of a value the SQL does not spell out (a parameter, an expression).
     values: MapValuesSchema.optional(),
     computed: z.literal(true).optional(),
+    // A write whose values include those the type of a parameter given in the code lets it be:
+    // fewer than the column may hold, but not spelled out.
+    typed: z.literal(true).optional(),
     basis: z.enum(["TYPE_RESOLVED", "SYNTAX_DECLARED", "UNRESOLVED"]),
     unresolvedReason: z
       .enum([
@@ -182,6 +185,11 @@ export const MapNoteSchema = z
     // SQL_STATEMENT: the route whose handler runs the SQL, which its reads and writes carry as a
     // call there does.
     route: z.string().min(1).max(256).optional(),
+    // SQL_STATEMENT: for each parameter in turn, the strings its type in the code lets it be, or
+    // null where it may be another value.
+    parameters: z
+      .array(z.array(z.string().max(MAP_VALUE_LENGTH)).max(MAP_VALUES).nullable())
+      .optional(),
   })
   .strict();
 export type MapNote = z.infer<typeof MapNoteSchema>;

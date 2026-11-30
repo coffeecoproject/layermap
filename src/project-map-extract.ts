@@ -385,10 +385,11 @@ export async function extractProjectMap(
         collect.note({
           entityRef: item.execution.id,
           kind: "SQL_STATEMENT",
-          text: statement,
+          text: statement.text,
           anchor: anchor(node, file),
           truncated: false,
           ...(route ? { route } : {}),
+          ...(statement.parameters ? { parameters: statement.parameters } : {}),
         });
       }
       const requested = paths.requested.get(node);

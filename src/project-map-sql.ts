@@ -8,6 +8,7 @@ import {
   MAP_VALUES,
   type MapAnalysis,
   type MapGap,
+  type MapNote,
   type MapRelation,
 } from "./project-map-types";
 
@@ -546,7 +547,8 @@ export const mapSqlNamed = named;
  * What a statement reads or writes: a column, or a whole table (a row inserted or deleted).
  * `values` are the strings the statement spells out for a column: those it writes into it, or
  * compares it with where it reads it. `computed` marks a write of a value it does not spell out
- * (a parameter, an expression).
+ * (a parameter, an expression); `parameters`, where each such value is a parameter, are their
+ * numbers ($2 is 2), whose values are the code's.
  */
 export type MapSqlAccess = Readonly<{
   kind: "READS" | "WRITES";
@@ -554,6 +556,7 @@ export type MapSqlAccess = Readonly<{
   column?: MapSqlColumn;
   values?: readonly string[];
   computed?: boolean;
+  parameters?: readonly number[];
 }>;
 /** Something of a statement the map does not work out, said rather than guessed. */
 export type MapSqlIssue = Readonly<{
@@ -618,6 +621,14 @@ export function mapSqlConstants(value: unknown): readonly string[] | undefined {
   return undefined;
 }
 
+// The number of the parameter a value is ($2, $2::text), if it is one.
+function parameterOf(value: unknown): number | undefined {
+  const cast = node(value, "TypeCast");
+  if (cast) return parameterOf(cast.arg);
+  const number = node(value, "ParamRef")?.number;
+  return typeof number === "number" ? number : undefined;
+}
+
 /** What a statement of a code file reads and writes of the migrations' tables. */
 export function mapSqlStatement(
   source: string,
@@ -649,6 +660,10 @@ export function mapSqlStatement(
   // The strings spelled out for a column, by its access; and the writes of values not spelled out.
   const spelled = new Map<string, Set<string>>();
   const computed = new Set<string>();
+  // The parameters written into a column, and the columns written a value neither spelled out nor
+  // a parameter.
+  const parameters = new Map<string, Set<number>>();
+  const opaque = new Set<string>();
   const spell = (kind: MapSqlAccess["kind"], column: MapSqlColumn, values: readonly string[]) => {
     const key = `${kind}\0${column.ref}`;
     const known = spelled.get(key) ?? new Set();
@@ -664,8 +679,15 @@ export function mapSqlStatement(
         ? undefined
         : [column.default]
       : mapSqlConstants(value);
-    if (values) spell("WRITES", column, values);
-    else computed.add(`WRITES\0${column.ref}`);
+    const key = `WRITES\0${column.ref}`;
+    if (values) {
+      spell("WRITES", column, values);
+      return;
+    }
+    computed.add(key);
+    const parameter = parameterOf(value);
+    if (parameter === undefined) opaque.add(key);
+    else parameters.set(key, (parameters.get(key) ?? new Set()).add(parameter));
   };
   const routine = (kind: MapSqlRoutine["kind"], name: string) => {
     const found = nearest(
@@ -1034,10 +1056,12 @@ export function mapSqlStatement(
   return {
     accesses: [...accesses].map(([key, item]) => {
       const values = [...(spelled.get(key) ?? [])];
+      const given = parameters.get(key);
       return {
         ...item,
         ...(values.length ? { values } : {}),
         ...(computed.has(key) ? { computed: true } : {}),
+        ...(given && !opaque.has(key) ? { parameters: [...given] } : {}),
       };
     }),
     issues: [...issues.values()],
@@ -1049,6 +1073,31 @@ export const mapSqlValues = (values: readonly string[] | undefined) => {
   const kept = [...new Set(values ?? [])].filter((value) => value.length <= MAP_VALUE_LENGTH);
   return kept.length ? { values: kept.slice(0, MAP_VALUES) } : {};
 };
+
+/**
+ * What a write puts into a column whose values a check limits, where each value it does not spell
+ * out is a parameter whose type in the code lets it be only some of them: those and the ones it
+ * spells out. Undefined where the types say no more than the check does, or may be other values.
+ */
+function typedValues(
+  access: MapSqlAccess,
+  given: MapNote["parameters"],
+): readonly string[] | undefined {
+  const allowed = access.column?.values;
+  if (access.kind !== "WRITES" || !access.parameters || !allowed || !given) return undefined;
+  const found = new Set(access.values);
+  for (const parameter of access.parameters) {
+    const values = given[parameter - 1];
+    if (!values) return undefined;
+    for (const value of values) found.add(value);
+  }
+  const values = [...found];
+  return values.length &&
+    values.length < allowed.length &&
+    values.every((value) => allowed.includes(value))
+    ? values
+    : undefined;
+}
 
 /**
  * A context's analysis with the SQL its code runs turned into the reads and writes of the
@@ -1069,7 +1118,9 @@ export function mapSqlRelations(analysis: MapAnalysis, database: MapDatabase): M
   for (const note of statements) {
     const found = mapSqlStatement(note.text, database, note.anchor.path);
     const route = note.route ? { argument: note.route } : {};
-    for (const { kind, table, column, values, computed } of found.accesses)
+    for (const access of found.accesses) {
+      const { kind, table, column } = access;
+      const typed = typedValues(access, note.parameters);
       add({
         from: note.entityRef,
         to: column?.ref ?? table.ref,
@@ -1078,9 +1129,14 @@ export function mapSqlRelations(analysis: MapAnalysis, database: MapDatabase): M
         target: column ? `${table.name}.${column.name}` : table.name,
         basis: "SYNTAX_DECLARED",
         ...route,
-        ...mapSqlValues(values),
-        ...(computed ? { computed: true as const } : {}),
+        ...(typed
+          ? { ...mapSqlValues(typed), typed: true as const }
+          : {
+              ...mapSqlValues(access.values),
+              ...(access.computed ? { computed: true as const } : {}),
+            }),
       });
+    }
     for (const { kind, reason, target } of found.issues)
       add({
         from: note.entityRef,

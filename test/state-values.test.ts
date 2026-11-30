@@ -124,6 +124,34 @@ export async function restore(db: Db, id: number, status: string) {
 export async function signed(db: Db) {
   return db.query("select id from contract where status = '已签署'");
 }
+
+type Status = "起草中" | "已签署" | "已撤回";
+
+export async function decide(db: Db, id: number, pass: boolean) {
+  await db.query("update contract set status = $2::text where id = $1", [id, pass ? "已签署" : "已撤回"]);
+}
+
+export async function reopen(db: Db, id: number, to: "起草中" | null) {
+  await db.query("update contract set status = coalesce($2, status), mode = $3 where id = $1", [id, to, "框架"]);
+}
+
+export async function move(db: Db, id: number, to: Status) {
+  await db.query("update contract set status = $2 where id = $1", [id, to]);
+}
+
+export async function void_(db: Db, id: number, to: "已撤回" | "作废") {
+  await db.query("update contract set status = $2 where id = $1", [id, to]);
+}
+
+declare const sql: (text: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+
+export async function tagged(id: number, pass: boolean) {
+  await sql\`update contract set status = \${pass ? "已签署" : "已撤回"} where id = \${id}\`;
+}
+
+export async function spread(db: Db, id: number) {
+  await db.query("update contract set status = $2 where id = $1", [...[id], "已签署" as const]);
+}
 `,
   });
   const map = await openMap(root);
@@ -157,7 +185,17 @@ export async function signed(db: Db) {
     'written "已撤回" by src/modules/sales/store.ts: withdraw',
     "written a computed value by src/modules/sales/store.ts: restore",
     'read (compared with "已签署") by src/modules/sales/store.ts: signed',
+    // A parameter whose type lets it be only some of the states is written as those.
+    'written "已撤回" | "已签署" (as the code\'s types allow) by src/modules/sales/store.ts: decide',
   ])
     assert.ok(text.includes(expected), `${expected}\n${text}`);
+  // An sql`` template's parameters too.
+  const typed = text.split("\n").find((line) => line.includes("types allow"));
+  assert.ok(typed?.includes(", tagged f"), text);
+  // One that may be every state, one not of them, one past a spread, and an expression of one are
+  // a computed value.
+  const computed = text.split("\n").find((line) => line.includes("written a computed value"));
+  for (const name of ["move", "void_", "spread", "reopen"])
+    assert.ok(computed?.includes(`, ${name} f`), `${name}\n${text}`);
   assert.ok(!text.includes('compared with "起草中"'), text);
 });

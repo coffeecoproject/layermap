@@ -811,7 +811,9 @@ function spelledLabel(graph: MapViewGraph, relation: MapRelation, incoming: bool
   }
   const guard = statement.find((other) => other.kind === "READS" && same(other))?.values;
   const values = [
-    ...(relation.values ? [spelled(relation.values)] : []),
+    ...(relation.values
+      ? [`${spelled(relation.values)}${relation.typed ? " (as the code's types allow)" : ""}`]
+      : []),
     ...(relation.computed ? ["a computed value"] : []),
   ].join(" or ");
   return `${incoming ? "written" : "writes"} ${values}${guard ? ` where it is ${spelled(guard)}` : ""}${incoming ? " by" : ""}`;

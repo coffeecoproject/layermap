@@ -31,7 +31,7 @@ import { mapSqlRelations } from "./project-map-sql";
 import { type MapAnalysis, MapAnalysisSchema, type MapWorkerInput } from "./project-map-types";
 
 export const TYPESCRIPT_MAP_LANGUAGE: MapLanguage = Object.freeze({
-  id: "typescript-7.0.2-map-v37",
+  id: "typescript-7.0.2-map-v38",
   claims: (path: string) => /\.[cm]?[jt]sx?$/u.test(path),
   readsRequests: true,
   // Migrations too: the tables and columns the code's SQL reads and writes are theirs.
