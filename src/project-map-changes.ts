@@ -315,7 +315,12 @@ export async function mapChangeImpact(
     await followRoutes(readers);
     supportTests(store, working, readers);
   }
-  const written: MapDataImpact = data.report(tracer, readers, users);
+  const written: MapDataImpact = data.report(
+    tracer,
+    readers,
+    users,
+    users.code.size ? runningEach(readers, [...users.code.keys()]) : new Map(),
+  );
   unclear.push(...data.unclear);
 
   // What the diff took away, read in the base.
@@ -509,6 +514,23 @@ const closestFirst = (tracer: Tracer, files: Iterable<string>) => {
   const rank = (file: string) => tracer.tests.get(file)?.rank ?? Number.POSITIVE_INFINITY;
   return [...files].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 };
+
+// The tests found above these declarations running each, as changedRunBy names them: by a call or
+// by requesting a route above it.
+function runningEach(tracer: Tracer, refs: readonly string[]) {
+  const related = new Set(tracer.tests.keys());
+  const { calls, routes } = tracer.reach(
+    refs,
+    related,
+    routeHandlers(tracer, requestedRoutes(tracer), related),
+    true,
+    true,
+  );
+  const running = new Map<string, Set<string>>();
+  for (const ref of refs)
+    running.set(ref, new Set([...(calls.get(ref) ?? []), ...(routes.get(ref) ?? [])]));
+  return running;
+}
 
 // The related tests running each changed declaration that runs, judged as untestedChanges judges
 // the given tests, for all of them at once: callers are followed through test code too, so a test

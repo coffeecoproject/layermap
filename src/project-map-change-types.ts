@@ -149,12 +149,17 @@ export type MapDataImpact = Readonly<{
    * Each column (table.column) or table written or changed, named with the directory whose
    * migrations create it; `at`: the changed lines writing or changing it; `users`: the code
    * reading it (a migration's: using it); `gone`: the migrations no longer have it, and `users` is
-   * the code still naming it.
+   * the code still naming it; `runBy`: the test files running the users, as `runBy` of the change
+   * names them (by a call, through other code and other tests' code included, or by requesting a
+   * route above them), or reading the column with SQL of their own, closest first. Unlike `tests`,
+   * it keeps the related tests of the change, so a program choosing tests can tell whether the
+   * ones it chose run any code reading the column.
    */
   columns: readonly Readonly<{
     column: string;
     at: readonly string[];
     users: readonly string[];
+    runBy: readonly string[];
     gone?: boolean;
   }>[];
   /** The entry points above the users, with the columns each reaches them through. */

@@ -349,6 +349,9 @@ test("a change writing a column reaches the code reading it, and the entry point
       "src/modules/sales/routes.ts: salesRoutes",
       "src/modules/sales/store.ts: report",
     ],
+    // Every test running a reader, the change's related test/report.test.ts among them, which
+    // `data.tests` leaves out: a program choosing tests can tell whether its choice reads the column.
+    runBy: ["test/report.test.ts", "src/modules/sales/queries/status.test.ts"],
   });
   assert.deepEqual(columns["src/modules/sales: orders.paid_on"]?.users, []);
   // The other module's orders table is not the one written.
@@ -398,12 +401,14 @@ test("a changed migration reaches the code using the columns it alters, and stil
     column: "src/modules/sales: orders.total",
     at: [site],
     users: ["src/modules/sales/store.ts: lines", "src/modules/sales/store.ts: report"],
+    runBy: ["test/report.test.ts"],
     gone: true,
   });
   assert.deepEqual(columns["src/modules/sales: orders.gross"], {
     column: "src/modules/sales: orders.gross",
     at: [site],
     users: [],
+    runBy: [],
   });
   assert.deepEqual(data.data.entries.find((entry) => entry.label === "GET /reports")?.columns, [
     "src/modules/sales: orders.total",

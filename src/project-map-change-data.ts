@@ -220,20 +220,37 @@ export class MapDataChange {
   }
 
   /** The impact as reported, from the trace of the users' callers. */
-  report(trace: Tracer, readers: Tracer, users: ReturnType<MapDataChange["users"]>): MapDataImpact {
-    const columns = [...this.written.values()]
-      .map(({ column, at, users: all, gone }) => ({
-        column,
-        at: [...at].sort(),
-        users: [
-          ...new Set(
-            [...all]
-              .filter((user) => users.code.has(user) || users.tests.has(user))
-              .map(this.where),
+  report(
+    trace: Tracer,
+    readers: Tracer,
+    users: ReturnType<MapDataChange["users"]>,
+    running: ReadonlyMap<string, ReadonlySet<string>>,
+  ): MapDataImpact {
+    const rank = (file: string) => readers.tests.get(file)?.rank ?? Number.POSITIVE_INFINITY;
+    // The test files running these users: through `running` for code, by their own SQL for tests'.
+    const runBy = (refs: readonly string[]) =>
+      [
+        ...new Set(
+          refs.flatMap((ref) =>
+            users.tests.has(ref)
+              ? testEntries(this.graph, this.graph.owner(ref))
+                  .map(([file]) => file)
+                  .filter(mapRunnableTest)
+              : [...(running.get(ref) ?? [])],
           ),
-        ].sort(),
-        ...(gone ? { gone } : {}),
-      }))
+        ),
+      ].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    const columns = [...this.written.values()]
+      .map(({ column, at, users: all, gone }) => {
+        const used = [...all].filter((user) => users.code.has(user) || users.tests.has(user));
+        return {
+          column,
+          at: [...at].sort(),
+          users: [...new Set(used.map(this.where))].sort(),
+          runBy: runBy(used),
+          ...(gone ? { gone } : {}),
+        };
+      })
       .sort((left, right) => (left.column < right.column ? -1 : 1));
     const entries: (MapChangeEntry & { columns: string[] })[] = [];
     for (const entry of readers.entries.values()) {
