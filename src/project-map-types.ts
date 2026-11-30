@@ -77,6 +77,11 @@ export const MapExecutionKindSchema = z.enum([
   "INITIALIZER",
 ]);
 
+/** Strings the map keeps as they are spelled out in code: a column's values. */
+export const MAP_VALUES = 64;
+export const MAP_VALUE_LENGTH = 256;
+const MapValuesSchema = z.array(z.string().max(MAP_VALUE_LENGTH)).min(1).max(MAP_VALUES);
+
 export const MapObjectSchema = z
   .object({
     id: z.string().min(1),
@@ -92,6 +97,9 @@ export const MapObjectSchema = z
       .enum(["PARSED", "SYNTAX_ONLY", "NOT_PARSED", "NOT_ANALYZED", "CONFIGURATION_INPUT"])
       .optional(),
     execution: MapExecutionKindSchema.optional(),
+    // A column's: the values a check of the migrations lets it hold, and its default's string.
+    values: MapValuesSchema.optional(),
+    default: z.string().max(MAP_VALUE_LENGTH).optional(),
   })
   .strict();
 export type MapObject = z.infer<typeof MapObjectSchema>;
@@ -113,6 +121,10 @@ export const MapRelationSchema = z
     // The event a component emits to the handler a template binds to it. The handler runs only
     // where that template is, which the template's own relation to it says.
     event: z.string().min(1).max(256).optional(),
+    // SQL's reads and writes of a column: the strings a statement writes into it, or compares it
+    // with; and a write of a value the SQL does not spell out (a parameter, an expression).
+    values: MapValuesSchema.optional(),
+    computed: z.literal(true).optional(),
     basis: z.enum(["TYPE_RESOLVED", "SYNTAX_DECLARED", "UNRESOLVED"]),
     unresolvedReason: z
       .enum([

@@ -33,7 +33,15 @@ import type { MapViewGraph } from "./project-map-view-graph";
 // run the change; it reads what the change leaves, so it is followed apart from the calls, and
 // what the map does not work out is said.
 
-type Written = { column: string; at: Set<string>; users: Set<string>; gone: boolean };
+type Written = {
+  column: string;
+  at: Set<string>;
+  users: Set<string>;
+  gone: boolean;
+  // The strings the changed lines write into it, and the users comparing it with one of them.
+  values: Set<string>;
+  comparing: Set<string>;
+};
 
 export class MapDataChange {
   readonly unclear: MapUnclear[] = [];
@@ -62,10 +70,27 @@ export class MapDataChange {
   };
 
   private add(key: string, column: string, site: string, users: Iterable<string>, gone = false) {
-    const known = this.written.get(key) ?? { column, at: new Set(), users: new Set(), gone };
+    const known = this.written.get(key) ?? {
+      column,
+      at: new Set(),
+      users: new Set(),
+      gone,
+      values: new Set(),
+      comparing: new Set(),
+    };
     known.at.add(site);
     for (const user of users) known.users.add(user);
     this.written.set(key, known);
+    return known;
+  }
+
+  // The strings a write spells out, and the code comparing the column with one of them.
+  private spelled(known: Written, ref: string, values: readonly string[] | undefined) {
+    if (!values?.length) return;
+    for (const value of values) known.values.add(value);
+    for (const relation of this.graph.relationsTo([ref]))
+      if (relation.kind === "READS" && relation.values?.some((value) => values.includes(value)))
+        known.comparing.add(relation.from);
   }
 
   private using(ref: string, kinds: ReadonlySet<MapRelation["kind"]>) {
@@ -99,7 +124,11 @@ export class MapDataChange {
       );
       for (const relation of columns.length ? columns : known) {
         const ref = relation.to as string;
-        this.add(ref, this.label(ref), site, this.using(ref, READS));
+        this.spelled(
+          this.add(ref, this.label(ref), site, this.using(ref, READS)),
+          ref,
+          relation.values,
+        );
       }
       for (const relation of relations)
         if (relation.to === undefined) {
@@ -241,7 +270,7 @@ export class MapDataChange {
         ),
       ].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
     const columns = [...this.written.values()]
-      .map(({ column, at, users: all, gone }) => {
+      .map(({ column, at, users: all, gone, values, comparing }) => {
         const used = [...all].filter((user) => users.code.has(user) || users.tests.has(user));
         return {
           column,
@@ -249,6 +278,14 @@ export class MapDataChange {
           users: [...new Set(used.map(this.where))].sort(),
           runBy: runBy(used),
           ...(gone ? { gone } : {}),
+          ...(values.size
+            ? {
+                values: [...values],
+                comparing: [
+                  ...new Set(used.filter((user) => comparing.has(user)).map(this.where)),
+                ].sort(),
+              }
+            : {}),
         };
       })
       .sort((left, right) => (left.column < right.column ? -1 : 1));

@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { CodeIndexStore } from "../src/code-index-store";
+import { mapDatabase, mapSqlParser, mapSqlStatement } from "../src/project-map-sql";
+import type { MapObject } from "../src/project-map-types";
+import { openMap, project, signal } from "./support";
+
+// A state column as migrations dumped by pg_dump and changed by hand leave it: a named check of
+// ANY (ARRAY[...]), replaced later by an IN list that is one part of an AND, and a default.
+const MIGRATIONS = {
+  "src/modules/sales/migrations/20260101000000_sales.sql": `create table contract (
+  id integer primary key,
+  status text not null default '起草中'::text,
+  kind text check (kind in ('框架', '单次')),
+  constraint contract_status_check CHECK ((status = ANY (ARRAY['起草中'::text, '已签署'::text])))
+);
+`,
+  "src/modules/sales/migrations/20260102000000_sales_withdraw.sql": `alter table contract drop constraint contract_status_check;
+alter table contract add constraint contract_status_check
+  check (status in ('起草中', '已签署', '已撤回') and (status <> '已撤回' or kind = '单次'));
+alter table contract alter column kind set default '单次';
+alter table contract rename column kind to mode;
+`,
+};
+
+test("a column holds the values its migrations' last check spells out, and its default", async () => {
+  await mapSqlParser();
+  const columns = Object.fromEntries(
+    [...(mapDatabase(MIGRATIONS).tables[0]?.columns.values() ?? [])].map((column) => [
+      column.name,
+      { values: column.values, default: column.default },
+    ]),
+  );
+  assert.deepEqual(columns, {
+    id: { values: undefined, default: undefined },
+    status: { values: ["起草中", "已签署", "已撤回"], default: "起草中" },
+    // A column-level check and a default set later follow the column's new name.
+    mode: { values: ["框架", "单次"], default: "单次" },
+  });
+  // A dropped check limits nothing, and a check spelling no list of values is none.
+  const dropped = mapDatabase({
+    ...MIGRATIONS,
+    "src/modules/sales/migrations/20260103000000_free.sql": `alter table contract drop constraint contract_status_check;
+alter table contract add constraint contract_status_check check (status <> '');
+alter table contract alter column mode drop default;
+`,
+  });
+  const status = dropped.tables[0]?.columns.get("status");
+  assert.equal(status?.values, undefined);
+  assert.equal(dropped.tables[0]?.columns.get("mode")?.default, undefined);
+});
+
+test("SQL spells out the states it writes, those an update requires first, and those it compares", async () => {
+  await mapSqlParser();
+  const database = mapDatabase(MIGRATIONS);
+  const spelled = (sql: string) =>
+    mapSqlStatement(sql, database, "src/modules/sales/store.ts")
+      .accesses.filter((access) => access.column)
+      .map((access) => [
+        access.kind,
+        access.column?.name,
+        access.values ?? null,
+        access.computed ?? false,
+      ]);
+  assert.deepEqual(
+    spelled(
+      "update contract set status = '已签署', mode = $2 where id = $1 and status in ('起草中')",
+    ),
+    [
+      ["WRITES", "status", ["已签署"], false],
+      ["WRITES", "mode", null, true],
+      ["READS", "id", null, false],
+      ["READS", "status", ["起草中"], false],
+    ],
+  );
+  // Each row of an insert, DEFAULT as the column's default, and each branch of a CASE.
+  assert.deepEqual(
+    spelled("insert into contract (id, status) values ($1, default), ($2, '已撤回'::text)"),
+    [
+      ["WRITES", "id", null, true],
+      ["WRITES", "status", ["起草中", "已撤回"], false],
+    ],
+  );
+  assert.deepEqual(
+    spelled("update contract set status = case when $1 then '已签署' else '已撤回' end"),
+    [["WRITES", "status", ["已签署", "已撤回"], false]],
+  );
+  // <> and NOT IN compare too, either way round, as = ANY and CASE column WHEN do.
+  assert.deepEqual(
+    spelled(
+      "select case c.status when '已签署' then 1 end from contract c where '已撤回' <> c.status and mode = any(array['框架'])",
+    ),
+    [
+      ["READS", "status", ["已签署", "已撤回"], false],
+      ["READS", "mode", ["框架"], false],
+    ],
+  );
+  // A value from a parameter or a column is not spelled out.
+  assert.deepEqual(spelled("select id from contract where status = $1 or status = mode"), [
+    ["READS", "id", null, false],
+    ["READS", "status", null, false],
+    ["READS", "mode", null, false],
+  ]);
+});
+
+test("a state column's view says what it holds, and where code sets each state from which", async (t) => {
+  const { root } = await project({
+    "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] }),
+    ...MIGRATIONS,
+    "src/modules/sales/store.ts": `type Db = { query(sql: string, values?: unknown[]): Promise<unknown> };
+
+export async function sign(db: Db, id: number) {
+  await db.query("update contract set status = '已签署' where id = $1 and status = '起草中'", [id]);
+}
+
+export async function withdraw(db: Db, id: number) {
+  await db.query("update contract set status = '已撤回' where id = $1", [id]);
+}
+
+export async function restore(db: Db, id: number, status: string) {
+  await db.query("update contract set status = $2 where id = $1", [id, status]);
+}
+
+export async function signed(db: Db) {
+  return db.query("select id from contract where status = '已签署'");
+}
+`,
+  });
+  const map = await openMap(root);
+  t.after(() => map.close());
+  const version = await map.refresh(signal());
+  const { database } = (map as unknown as { store: CodeIndexStore }).store;
+  const column = database
+    .prepare(
+      "SELECT object_json FROM project_map_objects WHERE version_ref = ? AND kind = 'COLUMN' AND name = 'status'",
+    )
+    .all(version)
+    .map((row) => JSON.parse(String(row.object_json)) as MapObject)[0];
+  assert.deepEqual(
+    { values: column?.values, default: column?.default },
+    { values: ["起草中", "已签署", "已撤回"], default: "起草中" },
+  );
+  const page = await map.explore(
+    {
+      path: "src/modules/sales/migrations/20260101000000_sales.sql",
+      name: "contract.status",
+      direction: "INCOMING",
+      depth: 1,
+    },
+    signal(),
+  );
+  const text = JSON.stringify(page).replaceAll('\\"', '"');
+  for (const expected of [
+    'contract.status column3 exported holds "起草中" | "已签署" | "已撤回" default "起草中"',
+    // The state an update requires first is said with the write, not again as a read.
+    'written "已签署" where it is "起草中" by src/modules/sales/store.ts: sign',
+    'written "已撤回" by src/modules/sales/store.ts: withdraw',
+    "written a computed value by src/modules/sales/store.ts: restore",
+    'read (compared with "已签署") by src/modules/sales/store.ts: signed',
+  ])
+    assert.ok(text.includes(expected), `${expected}\n${text}`);
+  assert.ok(!text.includes('compared with "起草中"'), text);
+});

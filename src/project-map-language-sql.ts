@@ -2,8 +2,8 @@ import { digestValue } from "./digest";
 import type { MapLanguage, MapLanguageAnalyzer, MapLanguageSession } from "./project-map-language";
 import { MapOutputCollector } from "./project-map-output";
 import { MapSourcePositions } from "./project-map-source-positions";
-import { type MapDatabase, mapDatabase, mapSqlParser } from "./project-map-sql";
-import type { MapAnalysis, MapObject } from "./project-map-types";
+import { type MapDatabase, mapDatabase, mapSqlParser, mapSqlValues } from "./project-map-sql";
+import { MAP_VALUE_LENGTH, type MapAnalysis, type MapObject } from "./project-map-types";
 
 /** SQL files: the migrations whose tables and columns the code's SQL reads and writes. */
 export const mapSqlPath = (path: string) => /\.sql$/iu.test(path);
@@ -19,7 +19,7 @@ export async function mapDatabaseOf(files: Readonly<Record<string, string>>) {
 }
 
 export const SQL_MAP_LANGUAGE: MapLanguage = Object.freeze({
-  id: "postgres-18-sql-map-v1",
+  id: "postgres-18-sql-map-v2",
   claims: mapSqlPath,
   reads: () => false,
   create: () => new SqlMapAnalyzer(),
@@ -106,8 +106,17 @@ export class SqlMapAnalyzer implements MapLanguageAnalyzer {
         const anchor = positions.span(column.span.path, column.span.start, column.span.end);
         collect.relation({
           from: made.id,
-          to: object({ id: column.ref, kind: "COLUMN", name: column.name, anchor, exported: true })
-            .id,
+          to: object({
+            id: column.ref,
+            kind: "COLUMN",
+            name: column.name,
+            anchor,
+            exported: true,
+            ...mapSqlValues(column.values),
+            ...(column.default !== undefined && column.default.length <= MAP_VALUE_LENGTH
+              ? { default: column.default }
+              : {}),
+          }).id,
           kind: "CONTAINS",
           anchor,
           target: column.name,

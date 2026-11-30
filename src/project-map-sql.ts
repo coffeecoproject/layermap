@@ -4,6 +4,8 @@ import { digestValue } from "./digest";
 import { utf16Offsets } from "./project-map-facts";
 import {
   MAP_SQL_UNKNOWN,
+  MAP_VALUE_LENGTH,
+  MAP_VALUES,
   type MapAnalysis,
   type MapGap,
   type MapRelation,
@@ -24,7 +26,17 @@ export const mapSqlParser = () => {
 
 /** A UTF-16 span of a migration file. */
 export type MapSqlSpan = Readonly<{ path: string; start: number; end: number }>;
-export type MapSqlColumn = Readonly<{ name: string; ref: string; span: MapSqlSpan }>;
+/**
+ * `values`: those a check of the migrations lets it hold (`column IN (...)`, `column = ANY
+ * (ARRAY[...])`, alone or as a part of an AND); `default`: the string its default spells out.
+ */
+export type MapSqlColumn = Readonly<{
+  name: string;
+  ref: string;
+  span: MapSqlSpan;
+  values?: readonly string[];
+  default?: string;
+}>;
 export type MapSqlTable = Readonly<{
   /** As the migrations name it: schema.table where they give a schema other than public. */
   name: string;
@@ -145,7 +157,50 @@ type Table = {
   span: MapSqlSpan;
   columns: Map<string, MapSqlSpan>;
   triggers: string[];
+  // By column: the values a check lets it hold, with the check's name; and its default.
+  checks: Map<string, { name: string; values: readonly string[] }>;
+  defaults: Map<string, string>;
 };
+
+/**
+ * The columns a check limits to values it spells out, with those values: `column IN (...)` or
+ * `column = ANY (ARRAY[...])`, the check itself or one part of an AND.
+ */
+function checked(expression: unknown): [string, readonly string[]][] {
+  const both = node(expression, "BoolExpr");
+  if (both?.boolop === "AND_EXPR") return list(both.args).flatMap(checked);
+  const test = node(expression, "A_Expr");
+  const column = names(node(test?.lexpr, "ColumnRef")?.fields);
+  if (!test || column.length !== 1 || text(list(test.name)[0]) !== "=") return [];
+  const values =
+    test.kind === "AEXPR_IN"
+      ? mapSqlConstants(node(test.rexpr, "List")?.items)
+      : test.kind === "AEXPR_OP_ANY"
+        ? mapSqlConstants(node(test.rexpr, "A_ArrayExpr")?.elements)
+        : undefined;
+  return values?.length && column[0] !== undefined ? [[column[0], values]] : [];
+}
+
+/** A table's check, as the column it limits: the values, under the name Postgres gives it. */
+function addCheck(table: Table, constraint: Ast | undefined, column?: string) {
+  if (constraint?.contype === "CONSTR_DEFAULT" && column !== undefined) {
+    const spelled = mapSqlConstants(constraint.raw_expr);
+    if (spelled?.length === 1) table.defaults.set(column, spelled[0] as string);
+    else table.defaults.delete(column);
+    return;
+  }
+  if (constraint?.contype !== "CONSTR_CHECK") return;
+  const limits = checked(constraint.raw_expr);
+  for (const [name, values] of limits) {
+    if (column !== undefined && name !== column) continue;
+    // Postgres names an unnamed check by its table and its one column.
+    const given = typeof constraint.conname === "string" ? constraint.conname : undefined;
+    table.checks.set(name, {
+      name: given ?? `${table.name.split(".").at(-1)}_${name}_check`,
+      values,
+    });
+  }
+}
 
 const byRun = (left: string, right: string) => {
   const a = path.posix.basename(left);
@@ -206,9 +261,22 @@ export function mapDatabase(files: Readonly<Record<string, string>>): MapDatabas
         const existing = tables.find((item) => item.name === name && item.group === group);
         if (existing && create.if_not_exists) continue;
         const columns = new Map<string, MapSqlSpan>();
+        const made: Table = {
+          name,
+          group,
+          span: statement,
+          columns,
+          triggers: [],
+          checks: new Map(),
+          defaults: new Map(),
+        };
         for (const element of list(create.tableElts)) {
-          const defined = column(node(element, "ColumnDef"));
+          const definition = node(element, "ColumnDef");
+          const defined = column(definition);
           if (defined) columns.set(...defined);
+          for (const constraint of list(definition?.constraints))
+            addCheck(made, node(constraint, "Constraint"), defined?.[0]);
+          addCheck(made, node(element, "Constraint"));
           const like = node(element, "TableLikeClause");
           const source = like && table(relationName(like.relation as Ast), file);
           for (const [copied] of source?.columns ?? []) columns.set(copied, statement);
@@ -218,17 +286,35 @@ export function mapDatabase(files: Readonly<Record<string, string>>): MapDatabas
           for (const [copied] of source?.columns ?? []) columns.set(copied, statement);
         }
         if (existing) tables.splice(tables.indexOf(existing), 1);
-        tables.push({ name, group, span: statement, columns, triggers: [] });
+        tables.push(made);
       } else if (alter && alter.objtype === "OBJECT_TABLE") {
         const target = table(relationName(alter.relation as Ast), file);
         if (!target) continue;
         for (const command of list(alter.cmds)) {
           const cmd = node(command, "AlterTableCmd");
           if (cmd?.subtype === "AT_AddColumn") {
-            const defined = column(node(cmd.def, "ColumnDef"));
+            const definition = node(cmd.def, "ColumnDef");
+            const defined = column(definition);
             if (defined) target.columns.set(...defined);
-          } else if (cmd?.subtype === "AT_DropColumn" && typeof cmd.name === "string")
+            for (const constraint of list(definition?.constraints))
+              addCheck(target, node(constraint, "Constraint"), defined?.[0]);
+          } else if (cmd?.subtype === "AT_DropColumn" && typeof cmd.name === "string") {
             target.columns.delete(cmd.name);
+            target.checks.delete(cmd.name);
+            target.defaults.delete(cmd.name);
+          } else if (cmd?.subtype === "AT_AddConstraint")
+            addCheck(target, node(cmd.def, "Constraint"));
+          else if (cmd?.subtype === "AT_DropConstraint" && typeof cmd.name === "string") {
+            for (const [name, check] of target.checks)
+              if (check.name === cmd.name) target.checks.delete(name);
+          } else if (cmd?.subtype === "AT_ColumnDefault" && typeof cmd.name === "string")
+            addCheck(
+              target,
+              cmd.def
+                ? { contype: "CONSTR_DEFAULT", raw_expr: cmd.def }
+                : { contype: "CONSTR_DEFAULT" },
+              cmd.name,
+            );
         }
       } else if (rename) {
         const newname = rename.newname;
@@ -242,7 +328,14 @@ export function mapDatabase(files: Readonly<Record<string, string>>): MapDatabas
           }
         } else if (rename.renameType === "OBJECT_COLUMN" && typeof rename.subname === "string") {
           const target = table(relationName(rename.relation as Ast), file);
-          if (target?.columns.delete(rename.subname)) target.columns.set(newname, statement);
+          if (target?.columns.delete(rename.subname)) {
+            target.columns.set(newname, statement);
+            for (const known of [target.checks, target.defaults] as Map<string, unknown>[]) {
+              const value = known.get(rename.subname);
+              known.delete(rename.subname);
+              if (value !== undefined) known.set(newname, value);
+            }
+          }
         }
       } else if (drop) {
         for (const object of list(drop.objects)) {
@@ -308,6 +401,8 @@ export function mapDatabase(files: Readonly<Record<string, string>>): MapDatabas
               name,
               ref: digestValue({ database: item.group, table: item.name, column: name }),
               span,
+              ...(item.checks.has(name) ? { values: item.checks.get(name)?.values } : {}),
+              ...(item.defaults.has(name) ? { default: item.defaults.get(name) } : {}),
             },
           ]),
         ),
@@ -447,11 +542,18 @@ export function mapMigrationStatements(source: string): MapMigrationStatement[] 
 /** The objects a name of a migration's means, of those of its directory: see named. */
 export const mapSqlNamed = named;
 
-/** What a statement reads or writes: a column, or a whole table (a row inserted or deleted). */
+/**
+ * What a statement reads or writes: a column, or a whole table (a row inserted or deleted).
+ * `values` are the strings the statement spells out for a column: those it writes into it, or
+ * compares it with where it reads it. `computed` marks a write of a value it does not spell out
+ * (a parameter, an expression).
+ */
 export type MapSqlAccess = Readonly<{
   kind: "READS" | "WRITES";
   table: MapSqlTable;
   column?: MapSqlColumn;
+  values?: readonly string[];
+  computed?: boolean;
 }>;
 /** Something of a statement the map does not work out, said rather than guessed. */
 export type MapSqlIssue = Readonly<{
@@ -485,6 +587,37 @@ type Scope = Readonly<{
   outputs?: ReadonlySet<string>;
 }>;
 
+/**
+ * The strings an expression spells out: a constant ('x', 'x'::text), each branch of a CASE, or
+ * each item of a list; null and other constants (numbers, booleans) are none. Undefined where a
+ * value is not spelled out: a parameter, a column, a function's result.
+ */
+export function mapSqlConstants(value: unknown): readonly string[] | undefined {
+  if (Array.isArray(value)) {
+    const found: string[] = [];
+    for (const item of value) {
+      const values = mapSqlConstants(item);
+      if (!values) return undefined;
+      found.push(...values);
+    }
+    return found;
+  }
+  const cast = node(value, "TypeCast");
+  if (cast) return mapSqlConstants(cast.arg);
+  const constant = node(value, "A_Const");
+  if (constant) {
+    const spelled = node(constant, "sval")?.sval;
+    return typeof spelled === "string" ? [spelled] : [];
+  }
+  const branches = node(value, "CaseExpr");
+  if (branches)
+    return mapSqlConstants([
+      ...list(branches.args).map((item) => node(item, "CaseWhen")?.result),
+      ...(branches.defresult ? [branches.defresult] : []),
+    ]);
+  return undefined;
+}
+
 /** What a statement of a code file reads and writes of the migrations' tables. */
 export function mapSqlStatement(
   source: string,
@@ -513,6 +646,27 @@ export function mapSqlStatement(
       table,
       ...(column ? { column } : {}),
     });
+  // The strings spelled out for a column, by its access; and the writes of values not spelled out.
+  const spelled = new Map<string, Set<string>>();
+  const computed = new Set<string>();
+  const spell = (kind: MapSqlAccess["kind"], column: MapSqlColumn, values: readonly string[]) => {
+    const key = `${kind}\0${column.ref}`;
+    const known = spelled.get(key) ?? new Set();
+    for (const value of values) known.add(value);
+    spelled.set(key, known);
+  };
+  // What a statement writes into a column: the strings it spells out, or undefined where it
+  // does not spell the value out.
+  const write = (column: MapSqlColumn | undefined, value: unknown) => {
+    if (!column) return;
+    const values = node(value, "SetToDefault")
+      ? column.default === undefined
+        ? undefined
+        : [column.default]
+      : mapSqlConstants(value);
+    if (values) spell("WRITES", column, values);
+    else computed.add(`WRITES\0${column.ref}`);
+  };
   const routine = (kind: MapSqlRoutine["kind"], name: string) => {
     const found = nearest(
       named(
@@ -538,6 +692,7 @@ export function mapSqlStatement(
     const column = table.columns.get(name);
     if (column) access(kind, table, column);
     else issue(kind, "DATA_NOT_IN_SCHEMA", `${table.name}.${name}`);
+    return column;
   };
   const everyColumn = (table: MapSqlTable, kind: MapSqlAccess["kind"]) => {
     for (const column of table.columns.values()) access(kind, table, column);
@@ -556,15 +711,16 @@ export function mapSqlStatement(
   };
   // A name without a table: the one table of the nearest level having the column, unless a
   // subquery, function or CTE there may be what has it.
-  const unqualified = (scope: Scope | undefined, name: string) => {
+  const unqualified = (scope: Scope | undefined, name: string): MapSqlColumn | undefined => {
     if (unknownName(name) || scope?.outputs?.has(name)) return;
     const tables: string[] = [];
     for (let at = scope; at; at = at.parent) {
       const having = at.ranges.filter((range) => range.table?.columns.has(name));
       if (having.length === 1) {
         const table = having[0]?.table as MapSqlTable;
-        access("READS", table, table.columns.get(name));
-        return;
+        const column = table.columns.get(name) as MapSqlColumn;
+        access("READS", table, column);
+        return column;
       }
       if (having.length > 1) {
         const tables = [...new Set(having.map((range) => range.table?.name))].join(" or ");
@@ -585,7 +741,7 @@ export function mapSqlStatement(
           : `${name} (${[...new Set(tables)].join(", ")})`,
       );
   };
-  const columnRef = (ref: Ast, scope: Scope | undefined) => {
+  const columnRef = (ref: Ast, scope: Scope | undefined): MapSqlColumn | undefined => {
     const fields = list(ref.fields);
     const star = fields.some((field) => node(field, "A_Star"));
     const parts = fields.map(text);
@@ -603,14 +759,43 @@ export function mapSqlStatement(
     const name = parts.at(-1) as string;
     const qualifier = parts.slice(0, -1).join(".");
     const range = find(scope, qualifier) ?? find(scope, parts.at(-2) as string);
-    if (range) {
-      if (range.table) columnOf(range.table, name, "READS");
-      return;
-    }
+    if (range) return range.table ? columnOf(range.table, name, "READS") : undefined;
     // In SQL with parts not worked out, a qualifier no range has may be one those parts name.
     if (dynamic) return;
     const table = resolve(qualifier, "READS");
-    if (table) columnOf(table, name, "READS");
+    return table ? columnOf(table, name, "READS") : undefined;
+  };
+  // A column compared with strings the SQL spells out: = and <> either way round, IN and NOT IN,
+  // = ANY and <> ALL of an array, and CASE column WHEN.
+  const compared = (expression: Ast, scope: Scope | undefined) => {
+    const ref = (value: unknown) => node(value, "ColumnRef");
+    const operator = text(list(expression.name)[0]);
+    const kind = expression.kind;
+    let column: Ast | undefined;
+    let values: readonly string[] | undefined;
+    if (kind === "AEXPR_OP" && (operator === "=" || operator === "<>" || operator === "!=")) {
+      column = ref(expression.lexpr) ?? ref(expression.rexpr);
+      values = mapSqlConstants(
+        column === ref(expression.lexpr) ? expression.rexpr : expression.lexpr,
+      );
+    } else if (kind === "AEXPR_IN") {
+      column = ref(expression.lexpr);
+      values = mapSqlConstants(node(expression.rexpr, "List")?.items);
+    } else if (kind === "AEXPR_OP_ANY" || kind === "AEXPR_OP_ALL") {
+      column = ref(expression.lexpr);
+      values = mapSqlConstants(node(expression.rexpr, "A_ArrayExpr")?.elements);
+    }
+    if (!column || !values?.length) return;
+    const found = columnRef(column, scope);
+    if (found) spell("READS", found, values);
+  };
+  const cased = (expression: Ast, scope: Scope | undefined) => {
+    const column = node(expression.arg, "ColumnRef");
+    const values = mapSqlConstants(
+      list(expression.args).map((item) => node(item, "CaseWhen")?.expr),
+    );
+    const found = column && values?.length ? columnRef(column, scope) : undefined;
+    if (found && values) spell("READS", found, values);
   };
   const funcCall = (call: Ast) => {
     const name = dottedName(names(call.funcname));
@@ -731,7 +916,8 @@ export function mapSqlStatement(
     for (const item of list(targets)) {
       const assignment = node(item, "ResTarget");
       if (!assignment) continue;
-      if (table && typeof assignment.name === "string") columnOf(table, assignment.name, "WRITES");
+      if (table && typeof assignment.name === "string")
+        write(columnOf(table, assignment.name, "WRITES"), assignment.val);
       walk(assignment.val, scope);
     }
   };
@@ -741,10 +927,20 @@ export function mapSqlStatement(
       written(table);
       const columns = list(statement.cols);
       if (!columns.length) everyColumn(table, "WRITES");
-      for (const item of columns) {
+      // The rows it inserts, where they are spelled out: VALUES, or a SELECT of no table.
+      const source = node(statement.selectStmt, "SelectStmt");
+      const rows: readonly (readonly unknown[])[] | undefined = source?.valuesLists
+        ? list(source.valuesLists).map((row) => list(node(row, "List")?.items))
+        : source && !list(source.fromClause).length && source.op === "SETOP_NONE"
+          ? [list(source.targetList).map((item) => node(item, "ResTarget")?.val)]
+          : undefined;
+      columns.forEach((item, index) => {
         const name = node(item, "ResTarget")?.name;
-        if (typeof name === "string") columnOf(table, name, "WRITES");
-      }
+        if (typeof name !== "string") return;
+        const column = columnOf(table, name, "WRITES");
+        if (!rows) write(column, undefined);
+        for (const row of rows ?? []) write(column, row[index]);
+      });
     }
     walk(statement.selectStmt, around);
     const conflict =
@@ -806,6 +1002,12 @@ export function mapSqlStatement(
       case "ColumnRef":
         columnRef(body, scope);
         return;
+      case "A_Expr":
+        compared(body, scope);
+        break;
+      case "CaseExpr":
+        cased(body, scope);
+        break;
       case "FuncCall":
         funcCall(body);
         break;
@@ -829,8 +1031,24 @@ export function mapSqlStatement(
       if (child && typeof child === "object") walk(child, scope);
   }
   for (const raw of result.stmts ?? []) walk(raw.stmt, undefined);
-  return { accesses: [...accesses.values()], issues: [...issues.values()] };
+  return {
+    accesses: [...accesses].map(([key, item]) => {
+      const values = [...(spelled.get(key) ?? [])];
+      return {
+        ...item,
+        ...(values.length ? { values } : {}),
+        ...(computed.has(key) ? { computed: true } : {}),
+      };
+    }),
+    issues: [...issues.values()],
+  };
 }
+
+/** Spelled-out values as the map keeps them: as many and as long as its schema holds. */
+export const mapSqlValues = (values: readonly string[] | undefined) => {
+  const kept = [...new Set(values ?? [])].filter((value) => value.length <= MAP_VALUE_LENGTH);
+  return kept.length ? { values: kept.slice(0, MAP_VALUES) } : {};
+};
 
 /**
  * A context's analysis with the SQL its code runs turned into the reads and writes of the
@@ -851,7 +1069,7 @@ export function mapSqlRelations(analysis: MapAnalysis, database: MapDatabase): M
   for (const note of statements) {
     const found = mapSqlStatement(note.text, database, note.anchor.path);
     const route = note.route ? { argument: note.route } : {};
-    for (const { kind, table, column } of found.accesses)
+    for (const { kind, table, column, values, computed } of found.accesses)
       add({
         from: note.entityRef,
         to: column?.ref ?? table.ref,
@@ -860,6 +1078,8 @@ export function mapSqlRelations(analysis: MapAnalysis, database: MapDatabase): M
         target: column ? `${table.name}.${column.name}` : table.name,
         basis: "SYNTAX_DECLARED",
         ...route,
+        ...mapSqlValues(values),
+        ...(computed ? { computed: true as const } : {}),
       });
     for (const { kind, reason, target } of found.issues)
       add({

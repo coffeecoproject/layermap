@@ -154,6 +154,9 @@ export type MapDataImpact = Readonly<{
    * route above them), or reading the column with SQL of their own, closest first. Unlike `tests`,
    * it keeps the related tests of the change, so a program choosing tests can tell whether the
    * ones it chose run any code reading the column.
+   * `values`: the strings the SQL on the changed lines writes into the column, where it spells
+   * them out; `comparing`: those of `users` whose SQL compares the column with one of them (a
+   * state the change sets, and the code checking for it).
    */
   columns: readonly Readonly<{
     column: string;
@@ -161,6 +164,8 @@ export type MapDataImpact = Readonly<{
     users: readonly string[];
     runBy: readonly string[];
     gone?: boolean;
+    values?: readonly string[];
+    comparing?: readonly string[];
   }>[];
   /** The entry points above the users, with the columns each reaches them through. */
   entries: readonly (MapChangeEntry & Readonly<{ columns: readonly string[] }>)[];

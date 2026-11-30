@@ -236,8 +236,10 @@ test("a column's readers and writers are explored up to the routes above them", 
   );
   const text = JSON.stringify(page);
   for (const expected of [
-    "written by src/modules/sales/store.ts: settle",
-    "read by src/modules/sales/store.ts: report",
+    // What the SQL spells out of the column: the state written, and the one compared with.
+    'written "paid" by src/modules/sales/store.ts: settle',
+    'read (compared with "paid") by src/modules/sales/store.ts: report',
+    "read by src/modules/sales/routes.ts: salesRoutes",
     // SQL a route's handler runs itself carries its route, as a call there does.
     '"GET /orders/:id/status"',
     '"GET /reports"',
@@ -352,6 +354,9 @@ test("a change writing a column reaches the code reading it, and the entry point
     // Every test running a reader, the change's related test/report.test.ts among them, which
     // `data.tests` leaves out: a program choosing tests can tell whether its choice reads the column.
     runBy: ["test/report.test.ts", "src/modules/sales/queries/status.test.ts"],
+    // The state the change writes, which no reader compares the column with.
+    values: ["settled"],
+    comparing: [],
   });
   assert.deepEqual(columns["src/modules/sales: orders.paid_on"]?.users, []);
   // The other module's orders table is not the one written.
@@ -380,12 +385,37 @@ test("a change writing a column reaches the code reading it, and the entry point
   );
   for (const expected of [
     "DATA THE CHANGE WRITES",
-    "src/modules/sales: orders.status at src/modules/sales/store.ts:6 ← src/modules/sales/queries/status.test.ts: statusOf, src/modules/sales/routes.ts: salesRoutes, src/modules/sales/store.ts: report",
+    'src/modules/sales: orders.status at src/modules/sales/store.ts:6 writes "settled" ← src/modules/sales/queries/status.test.ts: statusOf, src/modules/sales/routes.ts: salesRoutes, src/modules/sales/store.ts: report',
     "ENTRY POINTS READING THAT DATA",
     '"GET /reports" → report (registered at src/app.ts:7) — reads src/modules/sales: orders.status',
     "TESTS OF CODE READING THAT DATA",
   ])
     assert.ok(text.includes(expected), `${expected}\n${text}`);
+});
+
+test("a change writing a state names the readers comparing the column with that state", async (t) => {
+  const { write, check } = await checked(t);
+  await write(
+    "src/modules/sales/store.ts",
+    (FILES["src/modules/sales/store.ts"] as string).replace(
+      "where id = $1`, [id]);",
+      "where id = $1 and status <> 'paid'`, [id]);",
+    ),
+  );
+  const { text, data } = await check();
+  const status = data.data.columns.find(
+    (item) => item.column === "src/modules/sales: orders.status",
+  );
+  assert.deepEqual(status?.values, ["paid"]);
+  assert.deepEqual(status?.comparing, ["src/modules/sales/store.ts: report"]);
+  // Columns written with a value the SQL does not spell out carry none.
+  const paid = data.data.columns.find(
+    (item) => item.column === "src/modules/sales: orders.paid_on",
+  );
+  assert.equal(paid?.values, undefined);
+  const line =
+    'src/modules/sales: orders.status at src/modules/sales/store.ts:6 writes "paid" ← src/modules/sales/queries/status.test.ts: statusOf, src/modules/sales/routes.ts: salesRoutes, src/modules/sales/store.ts: report; comparing it with that value: src/modules/sales/store.ts: report';
+  assert.ok(text.includes(line), `${line}\n${text}`);
 });
 
 test("a changed migration reaches the code using the columns it alters, and still naming one it renames", async (t) => {

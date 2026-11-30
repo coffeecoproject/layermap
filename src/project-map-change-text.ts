@@ -255,14 +255,16 @@ export function mapChangesText(
     list(
       "DATA THE CHANGE WRITES (columns the SQL on changed lines writes, or a changed migration alters, with the code reading them that the calls above do not reach)",
       data.columns.map(
-        ({ column, at, users, gone }) =>
+        ({ column, at, users, gone, values, comparing }) =>
           `${column} at ${names(at)}${
+            values ? ` writes ${values.map((value) => JSON.stringify(value)).join(" | ")}` : ""
+          }${
             gone
               ? users.length
                 ? ` — the migrations no longer have it; still named by ${names(users)}`
                 : " — the migrations no longer have it; no code names it"
               : users.length
-                ? ` ← ${names(users)}`
+                ? ` ← ${names(users)}${comparing?.length ? `; comparing it with that value: ${names(comparing)}` : ""}`
                 : " — no other code is found using it"
           }`,
       ),

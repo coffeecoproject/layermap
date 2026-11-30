@@ -794,6 +794,28 @@ const INCOMING: Readonly<Partial<Record<MapRelation["kind"], string>>> = {
   IMPLEMENTS: "implemented by",
   DECORATED_BY: "decorates",
 };
+const spelled = (values: readonly string[]) =>
+  values.map((value) => JSON.stringify(value)).join(" | ");
+// What SQL spells out of a column it writes or compares, as words of the relation's label; null
+// for a comparison that only says what a write of the same statement requires the column to hold,
+// which that write says.
+function spelledLabel(graph: MapViewGraph, relation: MapRelation, incoming: boolean) {
+  if (relation.kind !== "READS" && relation.kind !== "WRITES") return undefined;
+  if (!relation.values && !relation.computed) return undefined;
+  const same = (other: MapRelation) =>
+    other.to === relation.to && other.anchor.start === relation.anchor.start && other.values;
+  const statement = graph.relationsFrom([relation.from]);
+  if (relation.kind === "READS") {
+    if (statement.some((other) => other.kind === "WRITES" && same(other))) return null;
+    return `${incoming ? "read" : "reads"} (compared with ${spelled(relation.values ?? [])})${incoming ? " by" : ""}`;
+  }
+  const guard = statement.find((other) => other.kind === "READS" && same(other))?.values;
+  const values = [
+    ...(relation.values ? [spelled(relation.values)] : []),
+    ...(relation.computed ? ["a computed value"] : []),
+  ].join(" or ");
+  return `${incoming ? "written" : "writes"} ${values}${guard ? ` where it is ${spelled(guard)}` : ""}${incoming ? " by" : ""}`;
+}
 // A template's tag that puts a component.
 const shows = (relation: MapRelation) =>
   relation.kind === "REFERENCES" && mapMiniprogramTemplate(relation.anchor.path);
@@ -965,20 +987,25 @@ class DeclarationGroups {
         tags.push(decoratorTag(graph.qualifiedName(other.id), relation.argument, relation.route));
       else if (relation.kind === "EXTENDS" || relation.kind === "IMPLEMENTS")
         tags.push(`${relation.kind.toLowerCase()} ${graph.qualifiedName(other.id)}`);
-      else
+      else {
+        const words = spelledLabel(graph, relation, false);
+        if (words === null) continue;
         add(
           "→",
           relation.event
             ? `calls via ${relation.event} event`
-            : shows(relation)
-              ? "shows"
-              : relation.kind === "IMPORTS" && mapTestPath(relation.anchor.path)
-                ? "test imports"
-                : (OUTGOING[relation.kind] ?? relation.kind.toLowerCase()),
+            : words
+              ? words
+              : shows(relation)
+                ? "shows"
+                : relation.kind === "IMPORTS" && mapTestPath(relation.anchor.path)
+                  ? "test imports"
+                  : (OUTGOING[relation.kind] ?? relation.kind.toLowerCase()),
           other,
           relation.anchor.startLine,
           relation.argument,
         );
+      }
     }
     for (const relation of graph.relationsTo(refs)) {
       if (relation.kind === "OVERRIDES") {
@@ -999,13 +1026,17 @@ class DeclarationGroups {
         if (mapPathAllowed(relation.anchor.path, this.prefixes)) omittedTests++;
         continue;
       }
+      const words = spelledLabel(graph, relation, true);
+      if (words === null) continue;
       const label = relation.event
         ? `called via ${relation.event} event by`
-        : relation.kind === "CALLS" && focus.kind === "CLASS"
-          ? "instantiated by"
-          : shows(relation)
-            ? "shown by"
-            : (INCOMING[relation.kind] ?? relation.kind.toLowerCase());
+        : words
+          ? words
+          : relation.kind === "CALLS" && focus.kind === "CLASS"
+            ? "instantiated by"
+            : shows(relation)
+              ? "shown by"
+              : (INCOMING[relation.kind] ?? relation.kind.toLowerCase());
       // A decorator's argument belongs to the declaration it decorates, shown there as a tag.
       add(
         "←",
@@ -1027,6 +1058,8 @@ class DeclarationGroups {
         else if (!owned.has(graph.owner(call.from))) possible.push(call);
       }
 
+    if (focus.values) tags.push(`holds ${spelled(focus.values)}`);
+    if (focus.default !== undefined) tags.push(`default ${JSON.stringify(focus.default)}`);
     const lines = [
       `${depth === 0 ? "DECLARATION" : `[${depth}]`} ${focus.anchor.path}: ${this.entry(focus)}${
         focus.exported ? " exported" : ""
