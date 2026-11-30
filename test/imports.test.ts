@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { MapProjectImports } from "../src/project-map-imports";
-import { openMap, project, sharedCache, signal } from "./support";
+import { openMap, project, ranBy, sharedCache, signal } from "./support";
 
 const run = promisify(execFile);
 // Run from the project mapped, which does not have tsx: load it by where this package has it.
@@ -101,7 +101,8 @@ test("layermap imports --json prints only the JSON on stdout", async () => {
     cwd: root,
     env: { ...process.env, LAYERMAP_CACHE: sharedCache },
   });
-  const data = JSON.parse(stdout) as MapProjectImports;
+  const data = JSON.parse(stdout) as MapProjectImports & { layermap: unknown };
+  assert.deepEqual(data.layermap, await ranBy(root));
   assert.equal(data.imports.length, 4);
   assert.equal(data.unresolved.length, 2);
 });

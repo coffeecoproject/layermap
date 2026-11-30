@@ -232,6 +232,13 @@ The versions of LayerMap your agents start are installed in the same user cache 
 a directory apart still runs the versions already installed. `LAYERMAP_HOME` names another
 directory for the versions.
 
+Agents follow npm's latest version, so the same commit can be checked by another version the next
+day. A program that needs the same results each time, such as a merge gate, runs the command line
+with `LAYERMAP_VERSION` set to the version it was checked with: that version runs, installed if
+need be, and the machine's stays as it is. When it is not the machine's version it keeps its maps
+apart, so the first check builds them. `check --json` and `imports --json` name the version that
+ran, with its analyzers and map schema, under `layermap`.
+
 The MCP server tells a client that asks for progress which step a long check is on, and keeps a
 line for each tool call in `logs/calls.jsonl` in the cache: the tool, its arguments, the
 repository, how long each step took and the first line of the answer, to review how the tools are

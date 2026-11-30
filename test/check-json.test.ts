@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { MapChangesData } from "../src/project-map-changes";
-import { openMap, project, sharedCache, signal } from "./support";
+import { openMap, project, ranBy, sharedCache, signal } from "./support";
 
 const run = promisify(execFile);
 // Run from the project checked, which does not have tsx: load it by where this package has it.
@@ -312,7 +312,8 @@ test("layermap check --json prints only the JSON on stdout", async () => {
     cwd: root,
     env,
   });
-  const data = JSON.parse(stdout) as MapChangesData;
+  const data = JSON.parse(stdout) as MapChangesData & { layermap: unknown };
+  assert.deepEqual(data.layermap, await ranBy(root));
   assert.deepEqual(data.unmapped, [{ path: "config.yaml", kind: "configuration" }]);
   assert.ok(data.tests.some((item) => item.path === "test/store.test.ts"));
 

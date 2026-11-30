@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { resolveAnalyzers } from "../src/agent/environment";
+import { packageVersion, resolveAnalyzers } from "../src/agent/environment";
 import { LayerMap } from "../src/layermap";
 
 export const signal = () => new AbortController().signal;
@@ -47,6 +47,16 @@ export async function openMap(root: string, cacheDirectory?: string): Promise<La
     cacheDirectory: cacheDirectory ?? path.join(await sandbox(), "cache"),
     analyzers: await analyzers(),
   });
+}
+
+/** The LayerMap a command line's JSON names as the one that ran: this checkout's. */
+export async function ranBy(root: string) {
+  const map = await openMap(root, sharedCache);
+  try {
+    return { version: await packageVersion(), ...map.format };
+  } finally {
+    await map.close();
+  }
 }
 
 /** A small TypeScript and Python project: a handler calls a target through one helper. */

@@ -176,18 +176,20 @@ async function main(argv: string[]): Promise<number> {
     }
     if (command === "check" && values.json) {
       const tests = rest.length ? await checkedTests(project, rest) : undefined;
-      const { text } = await map.checkChanges(
+      const { data } = await map.checkChanges(
         { base: values.base, ...(tests ? { tests } : {}), format: "json" },
         signal,
       );
-      process.stdout.write(`${text}\n`);
+      process.stdout.write(
+        `${JSON.stringify({ layermap: { version, ...map.format }, ...data })}\n`,
+      );
       return 0;
     }
     if (command === "imports") {
       const imports = await map.imports(signal);
       process.stdout.write(
         values.json
-          ? `${JSON.stringify(imports)}\n`
+          ? `${JSON.stringify({ layermap: { version, ...map.format }, ...imports })}\n`
           : [
               `IMPORTS (${imports.imports.length})`,
               ...imports.imports.map((item) => `${item.from}:${item.line} → ${item.to}`),

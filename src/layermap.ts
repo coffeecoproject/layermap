@@ -225,6 +225,11 @@ export class LayerMap {
     private readonly codeDigest: string | undefined,
   ) {}
 
+  /** What its maps are built by and kept in: a LayerMap of another format cannot share them. */
+  get format(): Readonly<{ analyzer: string; schema: number }> {
+    return { analyzer: this.analyzer, schema: SCHEMA_VERSION };
+  }
+
   static async open(options: LayerMapOptions): Promise<LayerMap> {
     const project = await realpath(options.project);
     const stat = await lstat(project, { bigint: true });

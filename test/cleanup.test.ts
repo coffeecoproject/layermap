@@ -305,6 +305,9 @@ test("the cache keeps the machine's version, drops another a week after its last
   assert.equal(await exists(unused), true);
   assert.equal(await exists(interrupted), true);
 
+  // The maps of versions a command line was given in LAYERMAP_VERSION go with the version.
+  const pinned = (name: string) => path.join(cache, "pinned", name);
+  for (const name of ["0.1.24", "0.1.23"]) await mkdir(pinned(name), { recursive: true });
   await writeFile(path.join(versions, "current"), "0.1.20\n");
   await prune();
   assert.equal(await exists(own), true);
@@ -319,6 +322,8 @@ test("the cache keeps the machine's version, drops another a week after its last
   assert.equal(await exists(installing), true, "another launcher may be installing it");
   assert.equal(await exists(npxOld), false);
   assert.equal(await exists(npxRecent), true);
+  assert.equal(await exists(pinned("0.1.24")), false);
+  assert.equal(await exists(pinned("0.1.23")), true);
 });
 
 // A setup run on another version wrote its own launchers; the machine's version keeps them to its

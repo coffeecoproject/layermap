@@ -3,7 +3,7 @@
 // them (the Claude Code plugin's layermap command and hooks, and the ~/.local/bin command). A machine
 // runs one LayerMap, the version named in versions/current of its cache: every agent's plugin, the
 // hooks and the command line start that one, so no two versions share the maps there, and a plugin
-// names no version of its own.
+// names no version of its own. Only a command line given LAYERMAP_VERSION runs another.
 //
 // Only an update writes versions/current: it asks npm for the latest version, installs it beside
 // the others, and names it once it has started and answered as a server, so a version that cannot
@@ -247,8 +247,29 @@ async function machineVersion(updating) {
 
 // The command line, in this process. A hook is optional: with no version installed it does nothing,
 // and leaves installing to a server or the command line, as it has seconds to finish in.
+// LAYERMAP_VERSION, for a gate that has to give the same results from one day to the next: the
+// command line runs that version, installed if need be, and leaves the machine's alone. Versions
+// of another map schema or analyzer cannot share maps, so one other than the machine's keeps its
+// maps under pinned/<version> unless LAYERMAP_CACHE names a place for them.
+async function pinnedVersion(version, installing) {
+  if (!VERSION.test(version)) throw new Error(`LAYERMAP_VERSION names no version: ${version}`);
+  if (!runnable(version))
+    throw new Error(`LAYERMAP_VERSION is ${version}; this launcher starts ${MINIMUM} or later`);
+  if (!existsSync(manifest(version))) {
+    if (!installing) return undefined;
+    mkdirSync(versions, { recursive: true, mode: 0o700 });
+    await install(version);
+  }
+  if (version !== current() && !env.LAYERMAP_CACHE)
+    env.LAYERMAP_CACHE = path.join(directory, "pinned", version);
+  return version;
+}
+
 async function command() {
-  const version = await machineVersion(ARGUMENTS[0] !== "hook");
+  const updating = ARGUMENTS[0] !== "hook";
+  const version = env.LAYERMAP_VERSION
+    ? await pinnedVersion(env.LAYERMAP_VERSION, updating)
+    : await machineVersion(updating);
   if (!version) return;
   touch(version);
   process.argv = [process.argv[0], entry(version), ...ARGUMENTS];

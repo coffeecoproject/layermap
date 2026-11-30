@@ -15,7 +15,8 @@ import { sandbox } from "./support";
 
 const run = promisify(execFile);
 
-// A layermap package that records each start and message. Its command line exits; its server
+// A layermap package that records each start, with where it was told to keep its maps, and each
+// message. Its command line exits; its server
 // answers each request with its version, asks the agent for its roots once told the session is
 // initialized, holds requests named wait until cancelled or retired, and answers those it holds
 // when retired, then ends. `before` runs first, to make a version that cannot start.
@@ -24,7 +25,7 @@ import { createInterface } from "node:readline";
 ${before}
 const version = ${JSON.stringify(version)};
 const record = (entry) =>
-  appendFileSync(process.env.MARKER, JSON.stringify({ version, cwd: process.cwd(), ...entry }) + "\\n");
+  appendFileSync(process.env.MARKER, JSON.stringify({ version, cwd: process.cwd(), maps: process.env.LAYERMAP_CACHE ?? null, ...entry }) + "\\n");
 record({ argv: process.argv.slice(1) });
 if (process.argv[2] === "mcp") {
   const held = [];
@@ -278,6 +279,59 @@ test("the command line with no version it can run installs the latest, and a hoo
     "hook",
     "claude",
   ]);
+});
+
+test("a command line given LAYERMAP_VERSION runs that version, with maps of its own, and leaves the machine's alone", async (t) => {
+  const directory = await sandbox();
+  const served = await registry(directory);
+  t.after(served.close);
+  await served.publish("2.0.0");
+  await served.publish("2.1.0");
+  const cache = path.join(directory, "cache");
+  const marker = path.join(directory, "marker.jsonl");
+  const { LAYERMAP_CACHE: _, ...inherited } = process.env;
+  const env = {
+    ...inherited,
+    LAYERMAP_HOME: cache,
+    npm_config_cache: path.join(directory, "npm"),
+    npm_config_registry: served.url,
+    MARKER: marker,
+  };
+  const command = generatedCommand(directory);
+  const pinned = (version: string, args = ["--version"]) =>
+    finish(command, directory, { ...env, LAYERMAP_VERSION: version }, args);
+  const cli = (version: string) =>
+    path.join(cache, "versions", version, "node_modules", "layermap", "cli.mjs");
+
+  const machine = await finish(command, directory, env, ["--version"]);
+  assert.equal(machine.status, 0, machine.stderr);
+  assert.equal(await current(cache), "2.1.0");
+
+  const older = await pinned("2.0.0");
+  assert.equal(older.status, 0, older.stderr);
+  assert.equal(await current(cache), "2.1.0");
+  assert.deepEqual(recorded(marker).at(-1), {
+    version: "2.0.0",
+    cwd: directory,
+    maps: path.join(cache, "pinned", "2.0.0"),
+    argv: [cli("2.0.0"), "--version"],
+  });
+  // Named, the machine's version keeps its maps where the machine's do.
+  assert.equal((await pinned("2.1.0")).status, 0);
+  assert.deepEqual(recorded(marker).at(-1)?.maps, null);
+
+  // A hook installs nothing.
+  await served.publish("2.2.0");
+  const hook = await pinned("2.2.0", ["hook", "claude"]);
+  assert.deepEqual([hook.status, hook.stdout, hook.stderr], [0, "", ""]);
+  assert.equal(existsSync(cli("2.2.0")), false);
+
+  const old = await pinned("0.1.0");
+  assert.equal(old.status, 1);
+  assert.match(old.stderr, /LAYERMAP_VERSION is 0\.1\.0; this launcher starts 0\.1\.57 or later/u);
+  const named = await pinned("latest");
+  assert.equal(named.status, 1);
+  assert.match(named.stderr, /LAYERMAP_VERSION names no version: latest/u);
 });
 
 test("two launchers starting with nothing installed both start the latest, from one install", async (t) => {

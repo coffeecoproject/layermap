@@ -297,6 +297,12 @@ async function pruneVersions(versions: string, installed: string, now: number) {
     if (last !== undefined && now - last > (installing ? DAY / 24 : 7 * DAY))
       await rm(directory, { recursive: true, force: true });
   }
+  // A command line given LAYERMAP_VERSION keeps that version's maps in pinned/<version>; they go
+  // with the version, which it installs again if it is given it again.
+  const pinned = path.join(path.dirname(versions), "pinned");
+  for (const name of await readdir(pinned).catch(() => []))
+    if (!existsSync(path.join(versions, name)))
+      await rm(path.join(pinned, name), { recursive: true, force: true });
 }
 
 // npx installs a package as <npm cache>/_npx/<hash>/node_modules/layermap, with a manifest in
