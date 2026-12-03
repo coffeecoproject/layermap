@@ -32,46 +32,15 @@ import type { MapAnalysis, MapWorkerInput } from "./project-map-types";
 const swiftManifest = /(?:^|\/)Package(?:@swift-[\d.]+)?\.swift$/u;
 const swiftPackage = /(?:^|\/)Package\.swift$/u;
 
-// Modules of the Swift toolchain and Apple's and other platforms' SDKs, for dependency listings.
-const SYSTEM_MODULES = new Set([
-  "Swift",
-  "Foundation",
-  "FoundationEssentials",
-  "FoundationNetworking",
-  "Dispatch",
-  "Darwin",
-  "Glibc",
-  "Musl",
-  "WinSDK",
-  "ObjectiveC",
-  "XCTest",
-  "Testing",
-  "Observation",
-  "RegexBuilder",
-  "Synchronization",
-  "Distributed",
-  "os",
-  "Combine",
-  "SwiftUI",
-  "UIKit",
-  "AppKit",
-  "CoreFoundation",
-  "CoreGraphics",
-  "CoreData",
-  "SwiftData",
-]);
-
-/** What an import of a module names in dependency listings. */
-export const swiftImportName = (specifier: string) => {
-  const module = specifier.split(".", 1)[0] ?? specifier;
-  return SYSTEM_MODULES.has(module) ? "Swift toolchain and SDK" : module;
-};
-
 export const SWIFT_MAP_LANGUAGE: MapLanguage = Object.freeze({
   id: "swift-6.1-map-v1",
   claims: (path: string) => path.endsWith(".swift") && !swiftManifest.test(path),
   reads: (path: string) => swiftManifest.test(path),
-  importName: swiftImportName,
+  // A module the compiler loaded is of the toolchain or the SDK; one it could not load, a package.
+  importName: (specifier, reason) =>
+    reason === "COMPILER_LIBRARY"
+      ? "Swift toolchain and SDK"
+      : (specifier.split(".", 1)[0] ?? specifier),
   // Swift imports a module: shown as the directory of the file an import of it resolves to.
   importTarget: (path: string) => `${path.slice(0, path.lastIndexOf("/") + 1) || "./"}`,
   create: () => new SwiftMapAnalyzer(),

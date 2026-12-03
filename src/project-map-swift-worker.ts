@@ -363,6 +363,8 @@ class SwiftCompile {
         "-dump-ast-format",
         "json",
         ...this.unitOptions(unit),
+        // The package's own modules were built with errors: reading one without this crashes.
+        "-experimental-allow-module-with-compiler-errors",
         ...unit.files.flatMap((file) =>
           chosen.has(file) ? ["-primary-file", this.source(file)] : [this.source(file)],
         ),

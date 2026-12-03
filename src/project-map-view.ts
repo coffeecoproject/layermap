@@ -575,14 +575,16 @@ function directoryView(
   const moduleImports = new Map<string, Map<string, number>>();
   const external = new Map<string, number>();
   let unresolvedLocal = 0;
-  for (const { source, target, specifier } of imports) {
+  for (const row of imports) {
+    const { source, specifier } = row;
     const from = visiblePaths.has(source) ? moduleOf(source) : undefined;
     if (!from) continue;
-    if (target === null) {
+    if (row.target === null) {
       if (specifier.startsWith(".") || specifier.startsWith("/")) unresolvedLocal++;
-      else increment(external, mapExternalImport(source, specifier));
+      else increment(external, mapExternalImport(source, specifier, row.reason));
       continue;
     }
+    const { target } = row;
     if (!mapPathAllowed(target, prefixes) || (!showTests && mapTestPath(target))) continue;
     const to = within(target, directory) ? moduleOf(target) : undefined;
     if (to === from) continue;
