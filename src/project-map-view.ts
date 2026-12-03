@@ -446,7 +446,8 @@ const MAP_LIMITS: Readonly<Record<string, string>> = {
     "the Java analyzer was not built (no JDK 21+ at build time), so Java files have no declarations or links",
   SWIFT_TOOLCHAIN_UNAVAILABLE:
     "no Swift toolchain of 6.1 or later was found (LAYERMAP_SWIFT names one), so Swift files have no declarations or links",
-  NO_SWIFT_PACKAGE: "Swift files outside a SwiftPM package are analyzed together as one module",
+  NO_SWIFT_PACKAGE:
+    "Swift files outside a SwiftPM package or Xcode project are analyzed together as one module",
   GO_ANALYZER_NOT_BUILT:
     "the Go analyzer was not built (no Go 1.24 at build time), so Go files have no declarations or links",
   LOMBOK_CONFIG_NOT_APPLIED:

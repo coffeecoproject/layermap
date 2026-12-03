@@ -26,6 +26,7 @@ import {
   type SwiftToolchain,
 } from "./project-map-process";
 import type { MapReferenceBatch, MapReferenceRequest } from "./project-map-reference-types";
+import { XCODE_PROJECT, xcodeProject } from "./project-map-swift-xcode";
 import type { MapAnalysis, MapWorkerInput } from "./project-map-types";
 
 // Package.swift, and the manifests for particular Swift versions beside it.
@@ -35,7 +36,7 @@ const swiftPackage = /(?:^|\/)Package\.swift$/u;
 export const SWIFT_MAP_LANGUAGE: MapLanguage = Object.freeze({
   id: "swift-6.1-map-v1",
   claims: (path: string) => path.endsWith(".swift") && !swiftManifest.test(path),
-  reads: (path: string) => swiftManifest.test(path),
+  reads: (path: string) => swiftManifest.test(path) || XCODE_PROJECT.test(path),
   // A module the compiler loaded is of the toolchain or the SDK; one it could not load, a package.
   importName: (specifier, reason) =>
     reason === "COMPILER_LIBRARY"
@@ -49,7 +50,6 @@ export const SWIFT_MAP_LANGUAGE: MapLanguage = Object.freeze({
 // What every Swift map states about its own reach.
 const SWIFT_GAPS = [
   "EXTERNAL_DEPENDENCIES_NOT_LOADED",
-  "PLATFORM_CONDITIONS_EVALUATED_FOR_HOST",
   "DYNAMIC_AND_FRAMEWORK_LINKS_REQUIRE_SOURCE_INVESTIGATION",
   "UNMODELED_LANGUAGE_CONSTRUCTS_REQUIRE_SOURCE_INVESTIGATION",
   "DETAILED_REFERENCES_AVAILABLE_ON_DEMAND",
@@ -57,11 +57,12 @@ const SWIFT_GAPS = [
 
 type SwiftInput = Omit<MapWorkerInput, "compilerPath">;
 
-// What of a toolchain the facts depend on: the compiler's version, its target and the SDK.
+// What of a toolchain the facts depend on: the compiler's version, its target and the SDKs.
 const toolchainIdentity = (toolchain: SwiftToolchain | undefined) => ({
   swift: toolchain?.version ?? null,
   triple: toolchain?.triple ?? null,
   sdk: toolchain?.sdkPath ?? null,
+  sdks: toolchain?.sdks ?? null,
 });
 
 // The modules the code imports that were stood in for, neither the package's nor the SDK's.
@@ -94,6 +95,13 @@ export const swiftMapAnalysis = (
     gaps: [
       ...(input.configPath ? [] : [{ code: "NO_SWIFT_PACKAGE" }]),
       ...(toolchain ? [] : [{ code: "SWIFT_TOOLCHAIN_UNAVAILABLE" }]),
+      // An Xcode target is compiled for its own platform; a package, for this machine.
+      {
+        code:
+          input.configPath && XCODE_PROJECT.test(input.configPath)
+            ? "PLATFORM_CONDITIONS_EVALUATED_FOR_TARGET_PLATFORM"
+            : "PLATFORM_CONDITIONS_EVALUATED_FOR_HOST",
+      },
       ...SWIFT_GAPS.map((code) => ({ code })),
       ...unloadedModules(facts).map((name) => ({ code: MAP_DEPENDENCY_NOT_LOADED, package: name })),
     ],
@@ -104,8 +112,9 @@ export const swiftMapAnalysis = (
 
 /**
  * Swift through the toolchain's own compiler (Swift 6.1 or later, found on this machine): one map
- * context per Swift package, its targets read from Package.swift; files outside any package share
- * an inferred context. Without a toolchain the files are mapped without facts.
+ * context per Swift package, its targets read from Package.swift, and per Xcode project, its
+ * targets read from project.pbxproj; files in neither share an inferred context. Without a
+ * toolchain the files are mapped without facts.
  */
 export class SwiftMapAnalyzer implements MapLanguageAnalyzer {
   readonly id = SWIFT_MAP_LANGUAGE.id;
@@ -153,6 +162,7 @@ export class SwiftMapAnalyzer implements MapLanguageAnalyzer {
           ...input,
           triple: toolchain.triple,
           ...(toolchain.sdkPath ? { sdkPath: toolchain.sdkPath } : {}),
+          ...(toolchain.sdks ? { sdks: toolchain.sdks } : {}),
         },
         schema,
         signal,
@@ -164,22 +174,52 @@ export class SwiftMapAnalyzer implements MapLanguageAnalyzer {
 
   async analyze(session: MapLanguageSession, signal: AbortSignal): Promise<void> {
     const paths = session.readable.map((entry) => entry.path);
-    const packages = paths.filter((path) => swiftPackage.test(path));
+    const swiftFiles = paths.filter((path) => this.claims(path));
     const directoryOf = (path: string) => path.slice(0, path.lastIndexOf("/") + 1);
-    // Each file belongs to the nearest enclosing package.
-    const packageOf = (path: string) => {
-      let best: string | undefined;
-      for (const manifest of packages) {
-        const directory = directoryOf(manifest);
-        if (path.startsWith(directory) && (!best || directory.length > directoryOf(best).length))
-          best = manifest;
-      }
-      return best;
+    // Where a file may be compiled: the packages it is in, and the Xcode projects whose targets
+    // compile it or whose folders hold it, each scoped by its directory (the project's, beside its
+    // .xcodeproj).
+    const candidates = new Map<string, { configPath: string; scope: number }[]>();
+    const candidate = (path: string, configPath: string, scope: number) => {
+      const into = candidates.get(path);
+      if (into) into.push({ configPath, scope });
+      else candidates.set(path, [{ configPath, scope }]);
+    };
+    for (const manifest of paths.filter((path) => swiftPackage.test(path))) {
+      const directory = directoryOf(manifest);
+      for (const path of swiftFiles)
+        if (path.startsWith(directory)) candidate(path, manifest, directory.length);
+    }
+    for (const project of paths.filter((path) => XCODE_PROJECT.test(path))) {
+      const directory = directoryOf(directoryOf(project).slice(0, -1));
+      const text = session.texts[project];
+      const read = text === undefined ? undefined : xcodeProject(text, project, swiftFiles);
+      const members = new Set([
+        ...(read?.targets.flatMap((target) => target.files) ?? []),
+        ...(read?.excluded ?? []),
+      ]);
+      // A file outside the project's directory is the project's only where nothing else takes it.
+      for (const path of members)
+        candidate(path, project, path.startsWith(directory) ? directory.length : -1);
+    }
+    // Each file is compiled in the innermost; where a package and a project share a directory, in
+    // the project, whose targets name their files.
+    const contextOf = (path: string) => {
+      let best: { configPath: string; scope: number } | undefined;
+      for (const found of candidates.get(path) ?? [])
+        if (
+          !best ||
+          found.scope > best.scope ||
+          (found.scope === best.scope &&
+            XCODE_PROJECT.test(found.configPath) &&
+            !XCODE_PROJECT.test(best.configPath))
+        )
+          best = found;
+      return best?.configPath;
     };
     const contexts = new Map<string, string[]>();
-    for (const path of paths) {
-      if (!this.claims(path)) continue;
-      const configPath = packageOf(path) ?? "";
+    for (const path of swiftFiles) {
+      const configPath = contextOf(path) ?? "";
       const into = contexts.get(configPath);
       if (into) into.push(path);
       else contexts.set(configPath, [path]);
@@ -190,15 +230,18 @@ export class SwiftMapAnalyzer implements MapLanguageAnalyzer {
       left < right ? -1 : left > right ? 1 : 0,
     )) {
       if (signal.aborted) throw new ProjectEvidenceError("PROJECT_READ_CANCELLED", true);
-      // The package's manifests: Package.swift and those for particular Swift versions.
-      const configurations = configPath
-        ? paths
-            .filter(
-              (path) =>
-                swiftManifest.test(path) && posix.dirname(path) === posix.dirname(configPath),
-            )
-            .sort()
-        : [];
+      // The package's manifests (Package.swift and those for particular Swift versions), or the
+      // Xcode project.
+      const configurations = !configPath
+        ? []
+        : XCODE_PROJECT.test(configPath)
+          ? [configPath]
+          : paths
+              .filter(
+                (path) =>
+                  swiftManifest.test(path) && posix.dirname(path) === posix.dirname(configPath),
+              )
+              .sort();
       const files: Record<string, string> = Object.create(null);
       for (const path of [...sources, ...configurations]) {
         const text = session.texts[path];

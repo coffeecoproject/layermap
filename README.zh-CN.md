@@ -182,8 +182,9 @@ setup 只配置当前这台机器；整个团队要用，请每人各装一次�
 - macOS 或 Linux（x64 或 arm64）；Windows（x64 或 arm64）为实验性支持；
 - Git 仓库；
 - Java 项目另需 JDK 21 或更高；
-- Swift 项目另需 Swift 6.1 或更高的工具链（macOS 上为 Xcode 16.3 或更高）。目前分析 Swift Package Manager 包，
-  还不分析包以外的 Xcode 工程。
+- Swift 项目另需 Swift 6.1 或更高的工具链（macOS 上为 Xcode 16.3 或更高）。分析 Swift Package Manager 包和
+  Xcode 工程：每个 Xcode target 是一个模块，按它的 Debug 配置、按它的平台用该平台的 SDK（模拟器的）编译，前提是
+  Xcode 装了这个 SDK。
 
 ## 工作方式
 

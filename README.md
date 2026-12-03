@@ -217,7 +217,9 @@ repository.
 - A Git repository.
 - For Java projects, a JDK 21 or later.
 - For Swift projects, a Swift 6.1 or later toolchain (Xcode 16.3 or later on macOS). Swift Package
-  Manager packages are mapped; Xcode projects outside a package are not yet.
+  Manager packages and Xcode projects are mapped: each Xcode target as its own module, compiled
+  as its Debug configuration sets it, for its platform with that platform's SDK (a simulator's)
+  where Xcode has it.
 
 ## How it works
 

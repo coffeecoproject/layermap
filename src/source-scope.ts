@@ -73,8 +73,8 @@ export const SOURCE_POLICY = Object.freeze({
   excludedSegments,
   documentationFiles: Object.freeze(["readme.md", "agents.md"]),
   workspaceFiles: Object.freeze(["pnpm-workspace.yaml"]),
-  // Language configuration read at any depth, such as Go modules, Python project settings and
-  // Java builds.
+  // Language configuration read at any depth, such as Go modules, Python project settings, Java
+  // builds and Xcode projects.
   configurationFiles: Object.freeze([
     "go.mod",
     "go.work",
@@ -86,6 +86,7 @@ export const SOURCE_POLICY = Object.freeze({
     "build.gradle.kts",
     "settings.gradle",
     "settings.gradle.kts",
+    "project.pbxproj",
   ]),
   basePolicy: PROJECT_EVIDENCE_POLICY_DESCRIPTOR,
   schemaVersion: 1,

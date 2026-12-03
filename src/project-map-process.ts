@@ -10,6 +10,7 @@ import {
   MapWorkerFailureSchema,
   ProjectMapAnalysisError,
 } from "./project-map-failure";
+import { type SwiftSdk, XCODE_SDKS } from "./project-map-swift-xcode";
 import { type MapParserTiming, MapWorkerTimingSchema } from "./project-map-timing";
 import {
   type MapAnalysis,
@@ -126,12 +127,16 @@ export const installedSwiftMapResources = (): SwiftMapResources => {
   return { workerPath: path.join(directory, "project-map-swift-worker.mjs") };
 };
 
-/** A Swift toolchain's compiler driver, its version and target, and the SDK it compiles with. */
+/**
+ * A Swift toolchain's compiler driver, its version and target, the SDK it compiles with, and the
+ * SDKs of Apple's platforms Xcode targets are compiled with, by name.
+ */
 export type SwiftToolchain = Readonly<{
   compilerPath: string;
   version: string;
   triple: string;
   sdkPath?: string;
+  sdks?: Readonly<Partial<Record<string, SwiftSdk>>>;
 }>;
 
 /** The oldest Swift whose compiler dumps its AST as JSON. */
@@ -143,6 +148,27 @@ const runFile = (file: string, args: readonly string[], env: NodeJS.ProcessEnv) 
       resolve(error ? undefined : stdout),
     );
   });
+
+// The SDKs xcrun finds for Apple's platforms, each with the OS version it builds for by default.
+async function appleSdks(env: NodeJS.ProcessEnv): Promise<Partial<Record<string, SwiftSdk>>> {
+  const found = await Promise.all(
+    XCODE_SDKS.map(async (name) => {
+      const sdk = (
+        await runFile("/usr/bin/xcrun", ["--sdk", name, "--show-sdk-path"], env)
+      )?.trim();
+      if (!sdk) return [];
+      let settings: { DefaultDeploymentTarget?: unknown; Version?: unknown } = {};
+      try {
+        settings = JSON.parse(readFileSync(path.join(sdk, "SDKSettings.json"), "utf8"));
+      } catch {
+        return [];
+      }
+      const version = settings.DefaultDeploymentTarget ?? settings.Version;
+      return typeof version === "string" ? [[name, { path: sdk, version }] as const] : [];
+    }),
+  );
+  return Object.fromEntries(found.flat());
+}
 
 /**
  * A Swift toolchain of 6.1 or later: LAYERMAP_SWIFT (a swiftc), the swiftc on PATH, the one
@@ -181,14 +207,14 @@ export async function discoverSwiftToolchain(
     const [major, minor] = [Number(version[1]), Number(version[2])];
     const [needMajor, needMinor] = SWIFT_MINIMUM_VERSION;
     if (major < needMajor || (major === needMajor && minor < needMinor)) continue;
-    const sdkPath = darwin
-      ? (await runFile("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"], env))?.trim()
-      : undefined;
+    const sdks = darwin ? await appleSdks(env) : {};
+    const sdkPath = sdks.macosx?.path;
     return {
       compilerPath: candidate,
       version: version.slice(1).filter(Boolean).join("."),
       triple,
       ...(sdkPath ? { sdkPath } : {}),
+      ...(darwin ? { sdks } : {}),
     };
   }
   return undefined;

@@ -152,7 +152,8 @@ const join = (...parts: string[]) =>
     .join("/")
     .replace(/\/+/gu, "/")
     .replace(/\/$/u, "");
-const within = (path: string, directory: string) =>
+/** Whether a path is the directory or in it ("" is the repository's root). */
+export const within = (path: string, directory: string) =>
   directory === "" || path === directory || path.startsWith(`${directory}/`);
 
 /**
@@ -233,23 +234,19 @@ export function swiftTargetMembership(
 }
 
 /**
- * Targets ordered so that each comes after the targets it depends on, by the manifest or by
- * importing their modules; a cycle is broken where it closes.
+ * Targets ordered so that each comes after the targets it depends on (those whose modules it
+ * imports); a cycle is broken where it closes.
  */
-export function swiftBuildOrder<T extends { module: string }>(
+export function swiftBuildOrder<T>(
   targets: readonly T[],
-  dependsOn: (target: T) => readonly string[],
+  dependsOn: (target: T) => readonly T[],
 ): T[] {
-  const byModule = new Map(targets.map((target) => [target.module, target]));
   const ordered: T[] = [];
   const state = new Map<T, "VISITING" | "DONE">();
   const visit = (target: T) => {
     if (state.has(target)) return;
     state.set(target, "VISITING");
-    for (const module of dependsOn(target)) {
-      const dependency = byModule.get(module);
-      if (dependency && dependency !== target) visit(dependency);
-    }
+    for (const dependency of dependsOn(target)) if (dependency !== target) visit(dependency);
     state.set(target, "DONE");
     ordered.push(target);
   };
