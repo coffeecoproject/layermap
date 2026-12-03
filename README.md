@@ -11,7 +11,7 @@
 
 **LayerMap tells your coding agent what calls a function and what changing it affects, up to the HTTP routes, in one call.** With at most 15 requests, Claude Code on Opus 5.5 found **99.9%** of affected endpoints with LayerMap vs 76.0% without; with no limit, it found about the same and cost **48% less**, or 27% less without the task that gained most ([benchmark](https://github.com/coffeecoproject/layermap/blob/main/docs/benchmark.md)).
 
-**Resolved by each language's compiler or type checker, not guessed from names by tree-sitter:** calls through interfaces, base classes, templates and decorators link as the compiler links them, for TypeScript, JavaScript, Go, Python and Java.
+**Resolved by each language's compiler or type checker, not guessed from names by tree-sitter:** calls through interfaces, base classes, templates and decorators link as the compiler links them, for TypeScript, JavaScript, Go, Python, Java and Swift.
 
 <p align="center"><img src="https://raw.githubusercontent.com/coffeecoproject/layermap/main/assets/demo.svg" alt="Claude Code asks which HTTP endpoints changing Storage.MarkFeedAsRead affects; one LayerMap call returns all four callers with their routes" width="100%"></p>
 <p align="center"><sub>A real Claude Code session on <a href="https://github.com/miniflux/v2">Miniflux</a>, replayed: one map call finds every endpoint, then the agent confirms them in source.</sub></p>
@@ -27,7 +27,7 @@ with dozens of searches:
 - **What did my edit affect?** The routes, jobs and commands the uncommitted changes reach, and the
   existing tests related to them.
 
-It maps **TypeScript, JavaScript, Go, Python and Java** with each language's own compiler, so calls
+It maps **TypeScript, JavaScript, Go, Python, Java and Swift** with each language's own compiler, so calls
 through interfaces, base classes, templates and decorators resolve as the compiler resolves them,
 including the ones text search misses. In WeChat mini-programs, it also links each page's and
 component's template (`.wxml`) to the methods it binds and the components it shows, and each event a
@@ -216,6 +216,8 @@ repository.
 - macOS or Linux (x64 or arm64); Windows (x64 or arm64) is experimental.
 - A Git repository.
 - For Java projects, a JDK 21 or later.
+- For Swift projects, a Swift 6.1 or later toolchain (Xcode 16.3 or later on macOS). Swift Package
+  Manager packages are mapped; Xcode projects outside a package are not yet.
 
 ## How it works
 

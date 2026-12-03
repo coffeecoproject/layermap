@@ -48,7 +48,7 @@ export function loadMapImports(store: CodeIndexStore, version: string): MapImpor
 export type MapProjectImports = Readonly<{
   /**
    * Imports of a file of the project, by the importing file, its line and the importing text. A Go
-   * import names a package, which the map anchors at one of its files.
+   * import names a package, and a Swift import a module, which the map anchors at one of its files.
    */
   imports: readonly Readonly<{ from: string; line: number; to: string; specifier: string }>[];
   /**
@@ -58,7 +58,8 @@ export type MapProjectImports = Readonly<{
    *   stylesheet), or a package that is not installed or has no types (Node's own modules without
    *   @types/node).
    * - OUTSIDE_SOURCE_CONTEXT: a file outside the sources the map reads, as a package's types are.
-   * - DECLARATION_NOT_AVAILABLE: a package of Go, Python or Java the map does not hold.
+   * - DECLARATION_NOT_AVAILABLE: a package of Go, Python or Java, or a Swift module, the map does
+   *   not hold.
    * - COMPILER_LIBRARY: the language's own library.
    * - SOURCE_DECLARATION_UNMAPPED: a file of the project the map holds no declaration for.
    * - SYNTAX_ONLY: the importing file was only parsed, so no import of it was resolved.

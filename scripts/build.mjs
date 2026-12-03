@@ -315,12 +315,30 @@ export async function buildProjectMapParser(directory) {
       if (name.endsWith(".go") || name === "go.mod") await record(path.join(goSource, name));
   const pythonResources = await buildPythonMap(directory, record);
   const javaResources = await buildJavaMap(directory, record);
+  // Swift maps run the toolchain on the machine; only the worker that drives it is built.
+  const swiftWorkerPath = path.join(directory, "project-map-swift-worker.mjs");
+  const swiftWorker = await build({
+    absWorkingDir: inputRoot,
+    entryPoints: [path.join(packageRoot, "src/project-map-swift-worker.ts")],
+    outfile: swiftWorkerPath,
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    target: "node22",
+    metafile: true,
+    write: false,
+    logLevel: "silent",
+  });
+  for (const file of Object.keys(swiftWorker.metafile.inputs)) await record(file);
+  for (const output of swiftWorker.outputFiles)
+    await writeFile(output.path, output.contents, { mode: 0o600 });
   await record(fileURLToPath(import.meta.url));
   return {
     resources: { workerPath, compilerPath },
     goResources: { workerPath: goWorkerPath, compilerPath: goMapPath },
     pythonResources,
     javaResources,
+    swiftResources: { workerPath: swiftWorkerPath },
     inputs,
   };
 }

@@ -178,6 +178,7 @@ export async function resolveAnalyzers(
     go: parser.goResources,
     python: parser.pythonResources,
     java: parser.javaResources,
+    swift: parser.swiftResources,
   });
   await writeFile(path.join(staging, "analyzers.json"), `${JSON.stringify(stored, null, 2)}\n`);
   // Another process may have finished the same build first; either result is the same.

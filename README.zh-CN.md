@@ -11,7 +11,7 @@
 
 **LayerMap 一次调用就告诉编程 agent：谁调用了这个函数、改它会影响什么，一直追到 HTTP 路由。** 每次最多 15 次请求时，Opus 5.5 上的 Claude Code 用 LayerMap 找到 **99.9%** 的受影响接口，不用只有 76.0%；不限次数时，两者找到的差不多，花费**降低 48%**，去掉收益最大的一道题后降低 27%（[基准测试](https://github.com/coffeecoproject/layermap/blob/main/docs/benchmark.zh-CN.md)）。
 
-**由每种语言自己的编译器或类型检查器解析，而不是 tree-sitter 按名字猜：** 经由接口、基类、模板和装饰器的调用，都按编译器的方式关联，支持 TypeScript、JavaScript、Go、Python 和 Java。
+**由每种语言自己的编译器或类型检查器解析，而不是 tree-sitter 按名字猜：** 经由接口、基类、模板和装饰器的调用，都按编译器的方式关联，支持 TypeScript、JavaScript、Go、Python、Java 和 Swift。
 
 <p align="center"><img src="https://raw.githubusercontent.com/coffeecoproject/layermap/main/assets/demo.svg" alt="Claude Code 询问改动 Storage.MarkFeedAsRead 会影响哪些 HTTP 接口，一次 LayerMap 调用返回全部 4 个调用方和路由" width="100%"></p>
 <p align="center"><sub>在 <a href="https://github.com/miniflux/v2">Miniflux</a> 上的一次真实 Claude Code 会话回放：一次地图调用找全接口，agent 再到源码里逐一确认。</sub></p>
@@ -25,7 +25,7 @@
 - **这里有什么？** 模块、每个文件的声明，以及某个符号的所有用法。
 - **我刚改的影响到哪里？** 未提交的改动经过哪些路由、定时任务和命令，以及相关的已有测试。
 
-支持 **TypeScript、JavaScript、Go、Python 和 Java**，用每种语言自己的编译器分析。所以经由接口、基类、模板
+支持 **TypeScript、JavaScript、Go、Python、Java 和 Swift**，用每种语言自己的编译器分析。所以经由接口、基类、模板
 和装饰器的调用，都和编译器解析得一样，包括文本搜索会漏掉的那些。微信小程序里，还会把每个页面和组件的模板
 （`.wxml`）连到它绑定的方法和它用到的组件上，把组件发出的事件连到页面接它的处理方法上，调用链能一直追到页面。
 
@@ -181,7 +181,9 @@ setup 只配置当前这台机器；整个团队要用，请每人各装一次�
 - Node.js 22.22 或更高；
 - macOS 或 Linux（x64 或 arm64）；Windows（x64 或 arm64）为实验性支持；
 - Git 仓库；
-- Java 项目另需 JDK 21 或更高。
+- Java 项目另需 JDK 21 或更高；
+- Swift 项目另需 Swift 6.1 或更高的工具链（macOS 上为 Xcode 16.3 或更高）。目前分析 Swift Package Manager 包，
+  还不分析包以外的 Xcode 工程。
 
 ## 工作方式
 

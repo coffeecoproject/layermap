@@ -33,7 +33,7 @@ const PROMPTS = [
 ];
 // The MCP Registry allows at most 100 characters.
 const REGISTRY_DESCRIPTION =
-  "Call graph for coding agents: callers up to HTTP routes, callees, usages for TS/JS, Go, Python, Java";
+  "Call graph for agents: callers up to HTTP routes, callees, usages for TS/JS, Go, Python, Java, Swift";
 const KEYWORDS = [
   "code-map",
   "call-graph",
@@ -43,6 +43,7 @@ const KEYWORDS = [
   "go",
   "python",
   "java",
+  "swift",
 ];
 
 /** Binary files of the plugins, copied from the package: published path → source path. */
@@ -207,7 +208,7 @@ export function generatedFiles(version: string, dev?: ServerLaunch): Record<stri
 A layered map of your codebase for coding agents. LayerMap answers, in one tool call, questions an
 agent otherwise works out with many searches: what calls a function and what changing it affects
 (callers traced up to 8 levels to HTTP routes, handlers, jobs and commands), what it calls, and what
-a repository contains. It covers TypeScript, JavaScript, Go, Python and Java, and resolves calls with
+a repository contains. It covers TypeScript, JavaScript, Go, Python, Java and Swift, and resolves calls with
 each language's own compiler.
 
 ## Use it
@@ -219,7 +220,8 @@ ${PROMPTS.map((prompt) => `- "${prompt}"`).join("\n")}
 ## What it runs, fetches and sends
 
 - It runs the LayerMap MCP server on your machine, from the \`layermap\` package installed in
-  LayerMap's cache that every agent on the machine runs. Java analysis uses your local JDK 21 or later.
+  LayerMap's cache that every agent on the machine runs. Java analysis uses your local JDK 21 or later, and Swift
+  analysis your Swift 6.1 or later toolchain.
 - npm installs the \`layermap\` package and its dependencies from the npm registry into that cache.
   While a session runs, the plugin asks npm once an hour for the latest version, installs it, and
   switches the machine to it once it has started; each session moves to it between tool calls.

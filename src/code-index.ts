@@ -43,7 +43,12 @@ export class CodeIndex {
       () => {},
   ) {
     this.query = new CodeIndexQuery(store, analyzer.id, (signal, read) => this.read(signal, read));
-    this.capture = new CodeIndexCapture(analyzer.id);
+    this.capture = new CodeIndexCapture(analyzer);
+  }
+
+  /** What a map of these files resolves their types against beside them: packages, compilers. */
+  installed(root: string, paths: readonly string[]): Promise<string> {
+    return this.analyzer.installed(root, paths);
   }
 
   async prepare(

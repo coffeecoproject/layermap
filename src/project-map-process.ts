@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { ZodType } from "zod";
@@ -114,6 +114,85 @@ export const installedJavaMapResources = (): JavaMapResources => {
     ...(existsSync(compilerPath) ? discoverJavaRuntime() : {}),
   };
 };
+
+/** The Swift analyzer: a Node worker that runs the toolchain's compiler, found when first needed. */
+export type SwiftMapResources = Readonly<{
+  workerPath: string;
+  execArgv?: readonly string[];
+  collectTiming?: boolean;
+}>;
+export const installedSwiftMapResources = (): SwiftMapResources => {
+  const directory = path.dirname(path.resolve(process.argv[1] ?? "."));
+  return { workerPath: path.join(directory, "project-map-swift-worker.mjs") };
+};
+
+/** A Swift toolchain's compiler driver, its version and target, and the SDK it compiles with. */
+export type SwiftToolchain = Readonly<{
+  compilerPath: string;
+  version: string;
+  triple: string;
+  sdkPath?: string;
+}>;
+
+/** The oldest Swift whose compiler dumps its AST as JSON. */
+export const SWIFT_MINIMUM_VERSION = [6, 1] as const;
+
+const runFile = (file: string, args: readonly string[], env: NodeJS.ProcessEnv) =>
+  new Promise<string | undefined>((resolve) => {
+    execFile(file, args, { encoding: "utf8", timeout: 20_000, env }, (error, stdout) =>
+      resolve(error ? undefined : stdout),
+    );
+  });
+
+/**
+ * A Swift toolchain of 6.1 or later: LAYERMAP_SWIFT (a swiftc), the swiftc on PATH, the one
+ * Xcode selects, then swiftly's. Its compiler states its version and target.
+ */
+export async function discoverSwiftToolchain(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<SwiftToolchain | undefined> {
+  const name = executableName("swiftc");
+  const candidates = [env.LAYERMAP_SWIFT];
+  for (const directory of (env.PATH ?? env.Path ?? "").split(path.delimiter))
+    if (directory) candidates.push(path.join(directory, name));
+  const darwin = process.platform === "darwin";
+  // macOS's /usr/bin/swiftc runs the toolchain Xcode selects; xcrun names it.
+  if (darwin) candidates.push((await runFile("/usr/bin/xcrun", ["--find", "swiftc"], env))?.trim());
+  if (env.HOME)
+    candidates.push(
+      path.join(env.HOME, ".swiftly/bin", name),
+      path.join(env.HOME, ".local/share/swiftly/bin", name),
+    );
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (!candidate || seen.has(candidate) || !existsSync(candidate)) continue;
+    seen.add(candidate);
+    if (darwin && candidate === "/usr/bin/swiftc") continue;
+    const info = await runFile(candidate, ["-print-target-info"], env);
+    let parsed: { compilerVersion?: unknown; target?: { triple?: unknown } } = {};
+    try {
+      parsed = JSON.parse(info ?? "");
+    } catch {
+      continue;
+    }
+    const version = /Swift version (\d+)\.(\d+)(?:\.(\d+))?/u.exec(String(parsed.compilerVersion));
+    const triple = parsed.target?.triple;
+    if (!version || typeof triple !== "string") continue;
+    const [major, minor] = [Number(version[1]), Number(version[2])];
+    const [needMajor, needMinor] = SWIFT_MINIMUM_VERSION;
+    if (major < needMajor || (major === needMajor && minor < needMinor)) continue;
+    const sdkPath = darwin
+      ? (await runFile("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"], env))?.trim()
+      : undefined;
+    return {
+      compilerPath: candidate,
+      version: version.slice(1).filter(Boolean).join("."),
+      triple,
+      ...(sdkPath ? { sdkPath } : {}),
+    };
+  }
+  return undefined;
+}
 
 /** The Go analyzer: a Node relay worker and the native go-map program it runs. */
 export const installedGoMapResources = (): MapParserResources => {

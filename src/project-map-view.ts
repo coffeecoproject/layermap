@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CodeIndexStore } from "./code-index-store";
 import { ProjectEvidenceError, type ProjectEvidenceRevisionFileEntryV1 } from "./core";
 import { loadMapImports, type MapImports } from "./project-map-imports";
-import { MAP_DEPENDENCY_NOT_INSTALLED } from "./project-map-installed";
+import { MAP_DEPENDENCY_NOT_INSTALLED, MAP_DEPENDENCY_NOT_LOADED } from "./project-map-installed";
 import {
   mapCodePath,
   mapExternalImport,
@@ -444,6 +444,9 @@ const MAP_LIMITS: Readonly<Record<string, string>> = {
     "no Java runtime of 21 or later was found, so Java files have no declarations or links",
   JAVA_ANALYZER_NOT_BUILT:
     "the Java analyzer was not built (no JDK 21+ at build time), so Java files have no declarations or links",
+  SWIFT_TOOLCHAIN_UNAVAILABLE:
+    "no Swift toolchain of 6.1 or later was found (LAYERMAP_SWIFT names one), so Swift files have no declarations or links",
+  NO_SWIFT_PACKAGE: "Swift files outside a SwiftPM package are analyzed together as one module",
   GO_ANALYZER_NOT_BUILT:
     "the Go analyzer was not built (no Go 1.24 at build time), so Go files have no declarations or links",
   LOMBOK_CONFIG_NOT_APPLIED:
@@ -471,9 +474,14 @@ function loadCoverageNotes(store: CodeIndexStore, version: string): MapCoverageN
   const files = new Map<string, string[]>();
   const limits = new Set<string>();
   const notInstalled = new Set<string>();
+  const notLoaded = new Set<string>();
   for (const gap of gaps) {
     if (gap.code === MAP_DEPENDENCY_NOT_INSTALLED && gap.package) {
       notInstalled.add(gap.package);
+      continue;
+    }
+    if (gap.code === MAP_DEPENDENCY_NOT_LOADED && gap.package) {
+      notLoaded.add(gap.package);
       continue;
     }
     if (gap.path === undefined) {
@@ -493,10 +501,17 @@ function loadCoverageNotes(store: CodeIndexStore, version: string): MapCoverageN
         path,
         codes.filter((code) => code !== "NOT_IN_PARSED_CONTEXT"),
       );
+  const packages = (names: readonly string[]) =>
+    `${names.slice(0, MAP_VIEW_LIMITS.notInstalled).join(", ")}${names.length > MAP_VIEW_LIMITS.notInstalled ? ` and ${names.length - MAP_VIEW_LIMITS.notInstalled} more packages` : ""}`;
   const missing = [...notInstalled].sort();
   if (missing.length)
     limits.add(
-      `${missing.slice(0, MAP_VIEW_LIMITS.notInstalled).join(", ")}${missing.length > MAP_VIEW_LIMITS.notInstalled ? ` and ${missing.length - MAP_VIEW_LIMITS.notInstalled} more packages` : ""} are not installed in this directory, so values typed by them have no type to follow and calls through them may be missing`,
+      `${packages(missing)} are not installed in this directory, so values typed by them have no type to follow and calls through them may be missing`,
+    );
+  const unloaded = [...notLoaded].sort();
+  if (unloaded.length)
+    limits.add(
+      `${packages(unloaded)} are dependencies whose code the map does not load, so values typed by them have no type to follow and calls through them may be missing`,
     );
   return { files, limits: [...limits], notInstalled: missing };
 }
