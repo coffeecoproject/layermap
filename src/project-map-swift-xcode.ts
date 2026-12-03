@@ -419,15 +419,18 @@ export function xcodeOwners(targets: readonly XcodeTarget[]): Map<string, XcodeT
   return owners;
 }
 
-/** An SDK a toolchain compiles with: where it is and the OS version it builds for by default. */
-export type SwiftSdk = Readonly<{ path: string; version: string }>;
+/**
+ * An SDK a toolchain compiles with: where it is and, when its settings state it, the OS version it
+ * builds for by default.
+ */
+export type SwiftSdk = Readonly<{ path: string; version?: string }>;
 
 /**
  * The target triple and SDK a target is compiled with: for its platform's SDK, or another's that
  * a target importing its module is compiled with, as Xcode builds a target for the platform of
  * each target depending on it. Its architecture is the host's (a simulator's), its OS version its
  * deployment target for that platform or the SDK's default. Undefined where this machine has no
- * such SDK.
+ * such SDK, or neither names an OS version.
  */
 export function xcodeCompilation(
   target: XcodeTarget,
@@ -440,6 +443,7 @@ export function xcodeCompilation(
   const { os, simulator } = OS_OF[sdk];
   const arch = hostTriple.split("-", 1)[0];
   const version = target.deployments[sdk] ?? found.version;
+  if (version === undefined) return undefined;
   return {
     triple: `${arch}-apple-${os}${version}${simulator ? "-simulator" : ""}`,
     sdkPath: found.path,
