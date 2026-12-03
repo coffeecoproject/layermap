@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { ProjectMapAnalyzer } from "../src/project-map-analyzer";
@@ -9,6 +11,7 @@ import {
   discoverSwiftToolchain,
   installedSwiftMapResources,
   type SwiftToolchain,
+  swiftSdkAt,
 } from "../src/project-map-process";
 import { xcodeCompilation, xcodeOwners, xcodeProject } from "../src/project-map-swift-xcode";
 import { mapRunnableTest } from "../src/project-map-types";
@@ -412,6 +415,19 @@ test("the toolchain Swift files are mapped with is part of what a map stands for
   assert.equal(looked, 0);
 });
 
+test("an SDK is kept when its settings state no OS version", async () => {
+  const sdk = await sandbox();
+  // Without SDKSettings.json the SDK still compiles: a package keeps its system modules.
+  assert.deepEqual(swiftSdkAt(sdk), { path: sdk });
+  await writeFile(path.join(sdk, "SDKSettings.json"), "{}");
+  assert.deepEqual(swiftSdkAt(sdk), { path: sdk });
+  await writeFile(
+    path.join(sdk, "SDKSettings.json"),
+    JSON.stringify({ DefaultDeploymentTarget: "15.2", Version: "15.4" }),
+  );
+  assert.deepEqual(swiftSdkAt(sdk), { path: sdk, version: "15.2" });
+});
+
 test("SwiftPM's test targets are runnable tests", () => {
   for (const file of [
     "Tests/AppTests/OrdersTests.swift",
@@ -627,6 +643,16 @@ test("an Xcode project's targets, their files, modules and platforms", () => {
     triple: "arm64-apple-ios17.0-simulator",
     sdkPath: "/Xcode/iPhoneSimulator18.0.sdk",
   });
+  // An SDK that states no OS version: a target's own deployment target, else no OS to build for.
+  const unversioned = { iphonesimulator: { path: "/Xcode/iPhoneSimulator.sdk" } };
+  assert.deepEqual(xcodeCompilation(app, "arm64-apple-macosx15.0", unversioned), {
+    triple: "arm64-apple-ios17.0-simulator",
+    sdkPath: "/Xcode/iPhoneSimulator.sdk",
+  });
+  assert.equal(
+    xcodeCompilation({ ...app, deployments: {} }, "arm64-apple-macosx15.0", unversioned),
+    undefined,
+  );
   // What is not a project file.
   assert.equal(xcodeProject("{ objects = (", "Shop.xcodeproj/project.pbxproj", paths), undefined);
 });

@@ -149,22 +149,29 @@ const runFile = (file: string, args: readonly string[], env: NodeJS.ProcessEnv) 
     );
   });
 
-// The SDKs xcrun finds for Apple's platforms, each with the OS version it builds for by default.
+/**
+ * The SDK at a path, with the OS version it builds for by default as its SDKSettings.json states
+ * it. Without that version the SDK still compiles, so it is kept.
+ */
+export function swiftSdkAt(sdkPath: string): SwiftSdk {
+  let version: unknown;
+  try {
+    const settings = JSON.parse(readFileSync(path.join(sdkPath, "SDKSettings.json"), "utf8"));
+    version = settings?.DefaultDeploymentTarget ?? settings?.Version;
+  } catch {
+    version = undefined;
+  }
+  return typeof version === "string" ? { path: sdkPath, version } : { path: sdkPath };
+}
+
+// The SDKs xcrun finds for Apple's platforms.
 async function appleSdks(env: NodeJS.ProcessEnv): Promise<Partial<Record<string, SwiftSdk>>> {
   const found = await Promise.all(
     XCODE_SDKS.map(async (name) => {
       const sdk = (
         await runFile("/usr/bin/xcrun", ["--sdk", name, "--show-sdk-path"], env)
       )?.trim();
-      if (!sdk) return [];
-      let settings: { DefaultDeploymentTarget?: unknown; Version?: unknown } = {};
-      try {
-        settings = JSON.parse(readFileSync(path.join(sdk, "SDKSettings.json"), "utf8"));
-      } catch {
-        return [];
-      }
-      const version = settings.DefaultDeploymentTarget ?? settings.Version;
-      return typeof version === "string" ? [[name, { path: sdk, version }] as const] : [];
+      return sdk ? [[name, swiftSdkAt(sdk)] as const] : [];
     }),
   );
   return Object.fromEntries(found.flat());
