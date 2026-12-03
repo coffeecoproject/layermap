@@ -194,15 +194,19 @@ test("a Swift package maps calls across its targets as the compiler resolves the
       /OrderController\.index/u,
     );
 
-    // References as the compiler resolved them, read on demand.
+    // References as the compiler resolved them, read on demand, and in the route's closure, which
+    // the compiler gave up on as it uses Vapor's types, as the map links it.
     const { references } = await map.references(
       { path: "Sources/Core/Orders.swift", name: "Orders.place", maxResults: 20 },
       signal(),
     );
-    const calls = references.filter(({ kind }) => kind === "CALL").map(({ anchor }) => anchor.path);
+    const calls = references
+      .filter(({ kind }) => kind === "CALL")
+      .map(({ anchor }) => `${anchor.path}:${anchor.startLine}`);
     assert.deepEqual(calls.sort(), [
-      "Sources/App/OrderController.swift",
-      "Tests/AppTests/OrdersTests.swift",
+      "Sources/App/OrderController.swift:13",
+      "Sources/App/OrderController.swift:24",
+      "Tests/AppTests/OrdersTests.swift:7",
     ]);
   } finally {
     await map.close();
@@ -375,6 +379,56 @@ test("a Swift package is mapped in the forms real code takes", { skip: noSwift }
       (await map.explore({ path: "." }, signal())).text,
       /Vapor are dependencies whose code the map does not load/u,
     );
+  } finally {
+    await map.close();
+  }
+});
+
+// A module whose code uses types of a dependency that is not loaded: the compiler gives up on each
+// expression using one, and leaves the names in it unresolved.
+const STANDIN = {
+  "Package.swift": `// swift-tools-version:5.9
+import PackageDescription
+
+let package = Package(
+  name: "Huts",
+  dependencies: [.package(url: "https://github.com/vapor/vapor.git", from: "4.0.0")],
+  targets: [.target(name: "Huts", dependencies: [.product(name: "Vapor", package: "vapor")])]
+)
+`,
+  "Sources/Huts/Hut.swift": `import Vapor
+
+struct Hut {
+  static let owner = "kodops"
+  private let socket: String
+  var label = ""
+
+  init(socket: String) { self.socket = socket }
+
+  func target() -> Request { Request(owner: Self.owner, socket: socket) }
+  func size() -> Int { socket.count }
+  mutating func take(_ request: Request) { label = request.label }
+}
+`,
+};
+
+test("names in Swift code the compiler gave up on are linked as the code declares them, or said to be unresolved", {
+  skip: noSwift,
+}, async () => {
+  const { root } = await project(STANDIN);
+  const map = await openMap(root);
+  try {
+    const uses = async (name: string) =>
+      (
+        await map.references({ path: "Sources/Huts/Hut.swift", name, maxResults: 20 }, signal())
+      ).references
+        .map(({ kind, anchor }) => `${kind} ${anchor.startLine}`)
+        .sort();
+    // Self.owner and the implicit self's socket, in an expression using Vapor's Request.
+    assert.deepEqual(await uses("Hut.owner"), ["DECLARATION 4", "READ 10"]);
+    assert.deepEqual(await uses("Hut.socket"), ["DECLARATION 5", "READ 10", "READ 11", "WRITE 8"]);
+    // A member named on a receiver of unknown type may be the property of its name.
+    assert.deepEqual(await uses("Hut.label"), ["DECLARATION 6", "UNRESOLVED 12", "WRITE 12"]);
   } finally {
     await map.close();
   }

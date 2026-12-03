@@ -558,10 +558,18 @@ export type MapSqlAccess = Readonly<{
   computed?: boolean;
   parameters?: readonly number[];
 }>;
+/** Why the map does not work out what SQL reads or writes: reasons only SQL's relations give. */
+export const MAP_SQL_REASONS = [
+  "SQL_DYNAMIC",
+  "SQL_NOT_PARSED",
+  "DATA_NOT_IN_SCHEMA",
+  "DATA_AMBIGUOUS",
+  "DATABASE_OBJECT_NOT_FOLLOWED",
+] as const satisfies readonly NonNullable<MapRelation["unresolvedReason"]>[];
 /** Something of a statement the map does not work out, said rather than guessed. */
 export type MapSqlIssue = Readonly<{
   kind: "READS" | "WRITES";
-  reason: NonNullable<MapRelation["unresolvedReason"]>;
+  reason: (typeof MAP_SQL_REASONS)[number];
   target: string;
 }>;
 /** A column of a table a statement gives back, under the name it gives it. */

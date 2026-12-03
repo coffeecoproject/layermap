@@ -67,6 +67,9 @@ const isNode = (value: unknown): value is SwiftAstNode =>
 const node = (value: unknown): SwiftAstNode | undefined => (isNode(value) ? value : undefined);
 // Code a macro expanded to: @Test's and @Observable's declarations, positioned in the expansion.
 const expanded = (value: SwiftAstNode) => value.range?.buffer_id !== undefined;
+// A node of a file, as each read of the file's AST finds it.
+const unresolvedKey = (path: string, value: SwiftAstNode) =>
+  `${path}\u0000${value._kind}\u0000${value.range?.start}\u0000${value.range?.end}`;
 const nodes = (value: unknown): SwiftAstNode[] =>
   Array.isArray(value) ? value.filter(isNode) : [];
 const text = (value: unknown): string | undefined =>
@@ -194,6 +197,15 @@ type Scope = {
   prefixes: Map<string, string>;
 };
 
+/** A name the compiler left unresolved that the map could not link: where it is, and in what. */
+type UnlinkedName = Readonly<{
+  path: string;
+  module: string;
+  name: string;
+  start: number;
+  end: number;
+}>;
+
 const mangledType = (value: string): { usr: string; meta: boolean }[] => {
   let rest = value.startsWith("$s") ? value.slice(2) : value;
   if (rest.endsWith("D")) rest = rest.slice(0, -1);
@@ -296,6 +308,13 @@ class SwiftExtraction {
   readonly modules: ReadonlySet<string>;
   /** Files importing a module that was not loaded: unresolved names there may come from it. */
   readonly importsUnloaded = new Set<string>();
+  /**
+   * Names the compiler left unresolved, by where each is: the declarations the map links one to by
+   * its syntax, and those it could not link, which may name any declaration of that name. The
+   * relations are made of them, and a reference search reads them.
+   */
+  readonly pinned = new Map<string, readonly number[]>();
+  readonly unpinned = new Map<string, UnlinkedName>();
 
   constructor(readonly input: SwiftExtractInput) {
     this.facts = {
@@ -388,6 +407,35 @@ class SwiftExtraction {
 
   unresolvedReason(path: string): Reason {
     return this.importsUnloaded.has(path) ? "DECLARATION_NOT_AVAILABLE" : "SYMBOL_NOT_RESOLVED";
+  }
+
+  /**
+   * What the map made of a name the compiler left unresolved at a node of a file: the declarations
+   * it links it to, or none, where it may name any declaration of that name (`open`), as a member
+   * named on a receiver of unknown type may. A name on a receiver whose type has no member of it
+   * names none of the project's.
+   */
+  settle(file: SwiftExtractFile, value: SwiftAstNode, ids: readonly number[], open: boolean) {
+    const range = value.range;
+    if (!range || value.implicit || expanded(value) || range.end >= file.text.length) return;
+    const key = unresolvedKey(file.path, value);
+    if (ids.length) {
+      this.pinned.set(key, ids);
+      return;
+    }
+    // A member's name may come with its labels: appendLiteral(_:).
+    const name = (text(value.field) ?? text(value.name) ?? wordAt(file.text, range.end))?.split(
+      "(",
+      1,
+    )[0];
+    if (!open || !name) return;
+    this.unpinned.set(key, {
+      path: file.path,
+      module: file.module,
+      name,
+      start: range.end,
+      end: Math.min(tokenEnd(file.text, range.end), file.text.length),
+    });
   }
 
   addMember(owner: TypeInfo, id: number) {
@@ -1215,6 +1263,10 @@ class Relater {
     return this.x.placedAt(this.file.path, value);
   }
 
+  private settle(value: SwiftAstNode, ids: readonly number[], open: boolean) {
+    this.x.settle(this.file, value, ids, open);
+  }
+
   private local(name: string): number | undefined {
     for (let index = this.scopes.length - 1; index >= 0; index--) {
       const found = this.scopes[index]?.functions.get(name);
@@ -1392,6 +1444,14 @@ class Relater {
           return;
         case "unresolved_dot_expr":
           this.unresolvedUse(value);
+          return;
+        case "unresolved_decl_ref_expr":
+        case "overloaded_decl_ref_expr":
+          this.unresolvedName(value);
+          return;
+        // .member on a contextual type the compiler did not work out.
+        case "unresolved_member_expr":
+          this.settle(value, [], true);
           return;
         case "assign_expr":
           this.assign(value);
@@ -1628,6 +1688,11 @@ class Relater {
     const name =
       text(value.name) ?? (value.range ? wordAt(this.text, value.range.start) : undefined);
     if (name === undefined) return undefined;
+    // Self in a type's code is that type.
+    if (name === "Self") {
+      const owner = this.owners[this.owners.length - 1];
+      return owner ? { info: owner, meta: true } : undefined;
+    }
     const types = this.x.typesNamed(name).filter((info) => !info.external);
     return types.length === 1 ? { info: types[0] as TypeInfo, meta: true } : undefined;
   }
@@ -1689,6 +1754,7 @@ class Relater {
         const field = text(fn.field);
         const type = this.typeOf(base);
         const ids = type && field !== undefined ? this.x.lookup(type.info.usr, field, args) : [];
+        this.settle(fn, ids, !type);
         return ids.length
           ? { ids, basis: "SYNTAX_DECLARED", receivers: base ? [base] : [] }
           : {
@@ -1705,6 +1771,8 @@ class Relater {
         const name =
           text(fn.name) ?? (fn.range ? wordAt(this.text, fn.range.start) : undefined) ?? "";
         const ids = this.byName(name, args);
+        if (fn._kind === "unresolved_decl_ref_expr" || fn._kind === "overloaded_decl_ref_expr")
+          this.settle(fn, ids, true);
         return ids.length
           ? { ids, basis: "SYNTAX_DECLARED", receivers: [] }
           : {
@@ -1902,14 +1970,29 @@ class Relater {
     this.useOf(found.to, found.basis, value);
   }
 
+  // A member named on a receiver in code the compiler gave up on: the receiver's type, as the code
+  // declares it, has it. On a receiver of unknown type, it may be any member of its name.
   private unresolvedUse(value: SwiftAstNode) {
     const base = node(value.base);
     if (base) this.walk(base);
     const field = text(value.field);
+    if (field === undefined) return;
     const type = this.typeOf(base);
-    if (!type || field === undefined) return;
-    const [only, ...others] = this.x.lookup(type.info.usr, field);
-    if (only !== undefined && !others.length) this.useOf(only, "SYNTAX_DECLARED", value);
+    const [only, ...others] = type ? this.x.lookup(type.info.usr, field) : [];
+    const unique = only !== undefined && !others.length;
+    this.settle(value, unique ? [only] : [], !type || others.length > 0);
+    if (unique) this.useOf(only, "SYNTAX_DECLARED", value);
+  }
+
+  // A name alone the compiler left unresolved, used as a value: what it names as a callee would.
+  private unresolvedName(value: SwiftAstNode) {
+    const name = (
+      text(value.name) ?? (value.range ? wordAt(this.text, value.range.start) : undefined)
+    )?.split("(", 1)[0];
+    const [only, ...others] = name ? this.byName(name) : [];
+    const unique = only !== undefined && !others.length;
+    this.settle(value, unique ? [only] : [], true);
+    if (unique && !value.implicit) this.useOf(only, "SYNTAX_DECLARED", value);
   }
 
   private useOf(to: number, basis: Basis, value: SwiftAstNode) {
@@ -1987,8 +2070,10 @@ class Relater {
       const type = this.typeOf(node(base.base));
       const [only, ...others] =
         type && field !== undefined ? this.x.lookup(type.info.usr, field) : [];
-      if (only !== undefined && !others.length && this.x.object(only).kind === "PROPERTY")
-        this.relation({ ...fact, to: only, basis: "SYNTAX_DECLARED" }, target);
+      const property =
+        only !== undefined && !others.length && this.x.object(only).kind === "PROPERTY";
+      this.settle(base, property ? [only] : [], !type || others.length > 0);
+      if (property) this.relation({ ...fact, to: only, basis: "SYNTAX_DECLARED" }, target);
       else
         this.relation(
           { ...fact, basis: "UNRESOLVED", reason: this.x.unresolvedReason(this.file.path) },
@@ -2165,7 +2250,14 @@ export type SwiftReferenceFacts = {
     references: { path: string; start: number; end: number; kind: ReferenceKind }[];
   } | null)[];
 };
-type ReferenceKind = "DECLARATION" | "CALL" | "WRITE" | "READ" | "IMPORT_EXPORT" | "REFERENCE";
+type ReferenceKind =
+  | "DECLARATION"
+  | "CALL"
+  | "WRITE"
+  | "READ"
+  | "IMPORT_EXPORT"
+  | "REFERENCE"
+  | "UNRESOLVED";
 type ReferenceRole = "CALLEE" | "WRITTEN" | "VALUE";
 // Keys of a node that hold no code of the file to search for references.
 const REFERENCE_SKIP = new Set([
@@ -2187,9 +2279,12 @@ const REFERENCE_SKIP = new Set([
 ]);
 
 /**
- * The places that refer to each declaration named at a file and offset (its name's start), as
- * the compiler resolved them: its declaration, the calls, reads and writes of it, and for a type,
- * the uses of its name as a value and the calls of its initializers.
+ * The places that refer to each declaration named at a file and offset (its name's start): its
+ * declaration, the calls, reads and writes of it, and for a type, the uses of its name as a value
+ * and the calls of its initializers, as the compiler resolved them, or where it gave up on the
+ * code, as the map links the names there. A name there the map cannot link to one declaration
+ * (a member on a receiver of unknown type) is listed as UNRESOLVED for each declaration of that
+ * name the code may mean.
  */
 export function findSwiftReferences(
   input: SwiftExtractInput,
@@ -2205,14 +2300,16 @@ export function findSwiftReferences(
   for (const [usr, id] of x.byUsr) add(id, usr);
   for (const [usr, owner] of x.implicitInits) add(owner, usr);
   type Page = NonNullable<SwiftReferenceFacts["pages"][number]>;
-  // The pages wanting each USR, and the types whose names they want.
+  // The pages wanting each USR, each declaration, and the types whose names they want.
   const wanted = new Map<string, Page[]>();
+  const wantedIds = new Map<number, Page[]>();
   const wantedTypes = new Map<string, Page[]>();
-  const want = (into: Map<string, Page[]>, key: string, page: Page) => {
+  const want = <K>(into: Map<K, Page[]>, key: K, page: Page) => {
     const pages = into.get(key);
     if (pages) pages.push(page);
     else into.set(key, [page]);
   };
+  const named: { page: Page; object: ObjectFact }[] = [];
   const pages = targets.map((target) => {
     const object = x.facts.objects.find(
       (candidate) => candidate.path === target.path && candidate.nameStart === target.offset,
@@ -2225,16 +2322,26 @@ export function findSwiftReferences(
       end: object.nameStart + Buffer.byteLength(object.name),
       kind: "DECLARATION",
     });
+    want(wantedIds, object.id, page);
     for (const usr of usrsOf.get(object.id) ?? []) want(wanted, usr, page);
     const type = x.typesById.get(object.id);
     if (type) {
       want(wantedTypes, type.usr, page);
-      for (const init of type.members.get("init") ?? [])
+      for (const init of type.members.get("init") ?? []) {
+        want(wantedIds, init, page);
         for (const usr of usrsOf.get(init) ?? []) want(wanted, usr, page);
+      }
     }
+    named.push({ page, object });
     return page;
   });
-  if (!wanted.size && !wantedTypes.size) return { pages };
+  if (!named.length) return { pages };
+  const kindOf = (id: number | undefined, role: ReferenceRole): ReferenceKind => {
+    if (role === "CALLEE") return "CALL";
+    if (role === "WRITTEN") return "WRITE";
+    const kind = id === undefined ? undefined : x.object(id).kind;
+    return kind === "PROPERTY" || kind === "VARIABLE" ? "READ" : "REFERENCE";
+  };
   for (const file of input.files) {
     const ast = input.ast(file.path);
     if (!ast) continue;
@@ -2249,23 +2356,12 @@ export function findSwiftReferences(
     const visit = (value: SwiftAstNode, role: ReferenceRole) => {
       const decl = declRef(value);
       const usr = text(decl?.decl_usr);
-      if (usr && !value.implicit && wanted.has(usr)) {
-        const object = x.byUsr.get(usr);
-        const variable =
-          object !== undefined &&
-          (x.object(object).kind === "PROPERTY" || x.object(object).kind === "VARIABLE");
-        found(
-          value,
-          wanted.get(usr),
-          role === "CALLEE"
-            ? "CALL"
-            : role === "WRITTEN"
-              ? "WRITE"
-              : variable
-                ? "READ"
-                : "REFERENCE",
-        );
-      }
+      if (usr && !value.implicit && wanted.has(usr))
+        found(value, wanted.get(usr), kindOf(x.byUsr.get(usr), role));
+      // A name the compiler left unresolved, as the map linked it.
+      if (!usr && !value.implicit)
+        for (const id of x.pinned.get(unresolvedKey(file.path, value)) ?? [])
+          found(value, wantedIds.get(id), kindOf(id, role));
       // Declarations the compiler made up (a memberwise initializer) are not in the source.
       if ((value.implicit && value._kind.endsWith("_decl")) || expanded(value)) return;
       if (value._kind === "type_expr" && !value.implicit && wantedTypes.size) {
@@ -2330,5 +2426,23 @@ export function findSwiftReferences(
     };
     visit(ast, "VALUE");
   }
+  // Names the map could not link: each may mean a declaration of its name that the code there
+  // sees, of its own module or a public one of another.
+  const unlinked = new Map<string, UnlinkedName[]>();
+  for (const site of x.unpinned.values()) {
+    const sites = unlinked.get(site.name);
+    if (sites) sites.push(site);
+    else unlinked.set(site.name, [site]);
+  }
+  const modules = new Map(input.files.map((file) => [file.path, file.module]));
+  for (const { page, object } of named)
+    for (const site of unlinked.get(object.name) ?? [])
+      if (object.exported || site.module === modules.get(object.path))
+        page.references.push({
+          path: site.path,
+          start: site.start,
+          end: site.end,
+          kind: "UNRESOLVED",
+        });
   return { pages };
 }

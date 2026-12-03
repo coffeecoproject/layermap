@@ -418,6 +418,31 @@ test("a change writing a state names the readers comparing the column with that 
   assert.ok(text.includes(line), `${line}\n${text}`);
 });
 
+test("assignments to the code's own state are not data the change writes", async (t) => {
+  const { write, check } = await checked(t);
+  await write(
+    "src/modules/sales/store.ts",
+    (FILES["src/modules/sales/store.ts"] as string)
+      .replace(
+        'const COLUMNS = "id, status, total";',
+        'const COLUMNS = "id, status, total";\nexport const settled = { last: 0 };\nlet count = 0;',
+      )
+      .replace(
+        "export async function settle(db: Db, id: number) {",
+        "export async function settle(db: Db, id: number) {\n  settled.last = id;\n  count += 1;\n  (db as { seen?: number }).seen = count;",
+      ),
+  );
+  const { text, data } = await check();
+  // A field, a variable and a property of no known declaration, written on the changed lines: none
+  // is a column, and no SQL wrote them.
+  assert.deepEqual(data.data.columns, []);
+  assert.ok(!text.includes("DATA THE CHANGE WRITES"), text);
+  assert.ok(
+    !data.checkByHand.some((note) => note.includes("the SQL at")),
+    data.checkByHand.join("\n"),
+  );
+});
+
 test("a changed migration reaches the code using the columns it alters, and still naming one it renames", async (t) => {
   const { write, check } = await checked(t);
   await write(
