@@ -238,7 +238,7 @@ let package = Package(
   name: "Jobs",
   dependencies: [.package(url: "https://github.com/vapor/vapor.git", from: "4.0.0")],
   targets: [
-    .target(name: "Core"),
+    .target(name: "Core", dependencies: [.product(name: "Vapor", package: "vapor")]),
     .executableTarget(name: "App", dependencies: ["Core", .product(name: "Vapor", package: "vapor")]),
   ]
 )
@@ -264,6 +264,22 @@ public final class Jobs {
     func value(of id: Int) -> Int { id }
     return overlay(value(of: 1))
   }
+}
+`,
+  "Sources/Core/Services.swift": `import Vapor
+
+public final class Services {
+  public static func start(_ names: [String], req: Request) -> Services { Services() }
+  public func stop() {}
+}
+`,
+  "Sources/App/Serve.swift": `import Foundation
+import UIKit
+import Vapor
+import Core
+
+func serve(_ req: Request) {
+  Services.start([], req: req).stop()
 }
 `,
   "Sources/App/Handlers.swift": `import Vapor
@@ -334,6 +350,18 @@ test("a Swift package is mapped in the forms real code takes", { skip: noSwift }
     const byName = await view("Sources/App/Handlers.swift", "Handlers.send", "BOTH", 5);
     assert.match(byName, /calls .*Handlers\.log/u);
     assert.doesNotMatch(byName, /reply/u);
+    // A call into a module of the package that was built with errors, as one whose parameter is
+    // of a type from a dependency not loaded is.
+    assert.match(
+      await view("Sources/Core/Services.swift", "Services.stop", "INCOMING"),
+      /called by Sources\/App\/Serve\.swift: serve/u,
+    );
+    // Imports are listed by whether the compiler loaded them, not by their names: UIKit, which no
+    // Mac or Linux toolchain has, is not taken for the SDK.
+    assert.match(
+      (await map.explore({ path: "Sources" }, signal())).text,
+      /EXTERNAL PACKAGES \(import statements\): Vapor 3, Swift toolchain and SDK 1, UIKit 1\n/u,
+    );
     // The dependency stood in for is named where the map is entered.
     assert.match(
       (await map.explore({ path: "." }, signal())).text,

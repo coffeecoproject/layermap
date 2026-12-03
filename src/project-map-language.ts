@@ -11,7 +11,7 @@ import type {
   MapReferenceRequest,
 } from "./project-map-reference-types";
 import type { MapParserTiming } from "./project-map-timing";
-import type { MapAnalysis, MapWorkerInput } from "./project-map-types";
+import type { MapAnalysis, MapRelation, MapWorkerInput } from "./project-map-types";
 
 export type MapAnalyzerEvent = Readonly<{
   operation: string;
@@ -87,8 +87,8 @@ export type MapLanguageClaim = Readonly<{
    * does not, a test's text naming a route's path is all that says it requests the route.
    */
   readsRequests?: boolean;
-  /** The package an unresolved import specifier names, for dependency listings. */
-  importName?(specifier: string): string;
+  /** The package an unresolved import specifier names, for dependency listings, given why. */
+  importName?(specifier: string, reason: NonNullable<MapRelation["unresolvedReason"]>): string;
   /** What an import of this file imports, when that is more than the file (such as a package). */
   importTarget?(path: string): string;
 }>;
@@ -156,8 +156,11 @@ const npmPackage = (specifier: string) => {
 };
 
 /** The external package an import names, by the conventions of the importing file's language. */
-export const mapExternalImport = (sourcePath: string, specifier: string) =>
-  languageOf(sourcePath)?.importName?.(specifier) ?? npmPackage(specifier);
+export const mapExternalImport = (
+  sourcePath: string,
+  specifier: string,
+  reason: NonNullable<MapRelation["unresolvedReason"]>,
+) => languageOf(sourcePath)?.importName?.(specifier, reason) ?? npmPackage(specifier);
 
 /** How an import that resolved to a file is shown: the file, or its package. */
 export const mapImportTarget = (path: string) => languageOf(path)?.importTarget?.(path) ?? path;
