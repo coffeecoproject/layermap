@@ -18,14 +18,25 @@ import {
   swiftManifestTargets,
   swiftTargetMembership,
 } from "./project-map-swift-package";
+import {
+  type SwiftSdk,
+  XCODE_PROJECT,
+  type XcodeSdk,
+  type XcodeTarget,
+  xcodeCompilation,
+  xcodeOwners,
+  xcodeProject,
+} from "./project-map-swift-xcode";
 
-// Maps one Swift package with the toolchain's compiler. Sources arrive in the request and are
-// written to a private temporary directory; the manifest is parsed, never run. Each target is
-// type-checked as SwiftPM compiles it: modules of the package it imports are built first, and
-// modules from outside it (dependencies, which are not fetched) are empty stand-ins, so code
-// using them still type-checks as far as it can. The compiler's AST dump of each file gives the
-// declarations and what each reference resolved to. This worker's process group owns the
-// compiler processes.
+// Maps one Swift package or Xcode project with the toolchain's compiler. Sources arrive in the
+// request and are written to a private temporary directory; the manifest is parsed, never run.
+// Each target is type-checked as SwiftPM or Xcode compiles it, for its platform: modules of the
+// package or project it imports are built first, for its platform's SDK (as Xcode builds a target
+// for the platform of each target depending on it), and modules from outside it (dependencies,
+// which are not fetched) are empty stand-ins, so code using them still type-checks as far as it
+// can.
+// The compiler's AST dump of each file gives the declarations and what each reference resolved
+// to. This worker's process group owns the compiler processes.
 const stopOwnedGroup = () => stopProcessTree(process.pid, "SIGKILL");
 process.once("disconnect", stopOwnedGroup);
 process.once("SIGTERM", stopOwnedGroup);
@@ -37,13 +48,65 @@ type SwiftWorkerMessage = {
   operation: "BUILD" | "REFERENCES";
   files: Record<string, string>;
   configPath?: string;
+  /** This machine's target and SDK. */
   sdkPath?: string;
   triple: string;
+  /** The SDKs of Apple's platforms, by name, that Xcode targets are compiled with. */
+  sdks?: Record<string, SwiftSdk>;
   targets?: { path: string; offset: number }[];
 };
 
-/** A module compiled from the package's files: a target, or the files in none. */
-type Unit = { module: string; files: string[]; script: boolean };
+/**
+ * A target triple and SDK units are compiled for: the options the driver gives them, the
+ * stand-ins built for it, and the modules built with its SDK, which every triple compiled with
+ * that SDK sees: a test target may deploy to a later OS version than the app it tests.
+ */
+type Platform = {
+  /** The Apple SDK an Xcode target compiles with; undefined for this machine's. */
+  sdk: XcodeSdk | undefined;
+  options: string[];
+  stubs: string;
+  modules: string;
+  /** The modules from outside that stand-ins were built for. */
+  stubbed: Set<string>;
+};
+
+/**
+ * A module compiled from the package's or project's files: a target, or the files in none. It
+ * compiles all its files; those it owns are mapped in it, the others in another target.
+ */
+type Unit = {
+  /** Its module's name in code. */
+  name: string;
+  /**
+   * The name it is compiled to: its own, or one of its own where a target before it has its name
+   * (Xcode builds those apart, for different platforms or in different schemes), so that what each
+   * declares has USRs of its own. Its code, and code importing it, call it by its name.
+   */
+  module: string;
+  files: string[];
+  owned: ReadonlySet<string>;
+  script: boolean;
+  platform: Platform;
+  /** The Xcode target it compiles, which is built for other platforms too. */
+  target: XcodeTarget | undefined;
+  /** The conditions its #if directives find set. */
+  conditions: readonly string[];
+};
+
+/**
+ * A unit compiled for a platform: its own, or that of code compiled with another SDK that imports
+ * it, as Xcode builds a target for the platform of each target depending on it (a module built
+ * with one SDK does not load with another).
+ */
+type Build = {
+  unit: Unit;
+  platform: Platform;
+  /** The modules its code imports, by the names it writes, with #if conditions evaluated. */
+  imports: string[];
+  /** The builds of the package's or project's units it imports. */
+  dependencies: Build[];
+};
 
 const MANIFEST = /(?:^|\/)Package(?:@swift-[\d.]+)?\.swift$/u;
 // Modules every Swift file imports implicitly, or that only the compiler provides.
@@ -119,21 +182,23 @@ function shellWords(line: string): string[] {
  * and SDK, without the inputs, outputs and module name of the job it printed.
  */
 async function frontendOptions(
-  message: SwiftWorkerMessage,
+  compilerPath: string,
+  triple: string,
+  sdkPath: string | undefined,
   work: string,
 ): Promise<{ frontend: string; options: string[] }> {
   const probe = path.join(work, "probe.swift");
   await writeFile(probe, "");
   const ran = await run(
-    message.compilerPath,
+    compilerPath,
     [
       "-###",
       "-dump-ast",
       "-module-name",
       "LayerMapProbe",
       "-target",
-      message.triple,
-      ...(message.sdkPath ? ["-sdk", message.sdkPath] : []),
+      triple,
+      ...(sdkPath ? ["-sdk", sdkPath] : []),
       probe,
     ],
     work,
@@ -170,26 +235,76 @@ async function frontendOptions(
 
 class SwiftCompile {
   readonly sources: string;
-  readonly stubs: string;
-  readonly modules: string;
   readonly outputs: string;
-  /** Each file's AST dump. */
+  /** Each file's AST dump, in the unit that owns it. */
   readonly dumps = new Map<string, string>();
+  /** A file's AST dumps in the other units that compile it. */
+  readonly aliases = new Map<string, string[]>();
   readonly errors = new Set<string>();
-  readonly stubbed = new Set<string>();
+  readonly platforms = new Map<string, Platform>();
+  /** The directory of the modules built with each SDK. */
+  readonly modules = new Map<string, string>();
+  /** The units of each module name. */
+  readonly named = new Map<string, Unit[]>();
+  frontend = "";
   units: Unit[] = [];
+  private jobs = 0;
   excluded: readonly string[] = [];
 
   constructor(
     readonly message: SwiftWorkerMessage,
     readonly work: string,
-    readonly frontend: string,
-    readonly options: readonly string[],
   ) {
     this.sources = path.join(work, "src");
-    this.stubs = path.join(work, "stubs");
-    this.modules = path.join(work, "modules");
     this.outputs = path.join(work, "out");
+  }
+
+  /** The platform of a target triple and SDK, its options asked of the driver once. */
+  async platform(triple: string, sdkPath: string | undefined, sdk?: XcodeSdk): Promise<Platform> {
+    const key = `${triple}\n${sdkPath ?? ""}`;
+    const known = this.platforms.get(key);
+    if (known) return known;
+    const directory = path.join(this.work, `platform-${this.platforms.size}`);
+    await mkdir(directory);
+    const { frontend, options } = await frontendOptions(
+      this.message.compilerPath,
+      triple,
+      sdkPath,
+      directory,
+    );
+    this.frontend ||= frontend;
+    let modules = this.modules.get(sdkPath ?? "");
+    if (!modules) {
+      modules = path.join(this.work, `modules-${this.modules.size}`);
+      await mkdir(modules);
+      this.modules.set(sdkPath ?? "", modules);
+    }
+    const platform: Platform = {
+      sdk,
+      options,
+      stubs: path.join(directory, "stubs"),
+      modules,
+      stubbed: new Set(),
+    };
+    await mkdir(platform.stubs);
+    this.platforms.set(key, platform);
+    return platform;
+  }
+
+  /** This machine's platform, which packages and files in neither are compiled for. */
+  host() {
+    return this.platform(this.message.triple, this.message.sdkPath);
+  }
+
+  /**
+   * An Xcode target's platform for an SDK: its own, or that of code importing it. A platform
+   * without an SDK here is compiled for this machine.
+   */
+  xcodePlatform(target: XcodeTarget | undefined, sdk: XcodeSdk | undefined) {
+    const compiled = target
+      ? xcodeCompilation(target, this.message.triple, this.message.sdks, sdk)
+      : undefined;
+    return compiled && sdk ? this.platform(compiled.triple, compiled.sdkPath, sdk) : this.host();
   }
 
   source(file: string) {
@@ -210,15 +325,48 @@ class SwiftCompile {
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(target, text);
     }
-    await Promise.all([this.stubs, this.modules, this.outputs].map((dir) => mkdir(dir)));
+    await mkdir(this.outputs);
   }
 
-  /** The targets the manifest declares, or SwiftPM's directories, and the files of each. */
+  /**
+   * The targets the manifest declares, or SwiftPM's directories, or the Xcode project's, and the
+   * files of each.
+   */
   async plan() {
     const { files, configPath } = this.message;
     const paths = Object.keys(files)
       .filter((file) => file.endsWith(".swift") && !MANIFEST.test(file))
       .sort();
+    const script = (members: readonly string[]) =>
+      members.some((file) => path.posix.basename(file) === "main.swift");
+    if (configPath && XCODE_PROJECT.test(configPath)) {
+      const targets = xcodeProject(files[configPath] ?? "", configPath, paths)?.targets ?? [];
+      const owners = xcodeOwners(targets);
+      const declared = new Set(targets.map((target) => target.module));
+      const compiled = new Set<string>();
+      const taken = (module: string, name: string) =>
+        compiled.has(module) || (module !== name && declared.has(module));
+      for (const target of targets) {
+        if (!target.files.length) continue;
+        let module = target.module;
+        for (let index = 2; taken(module, target.module); index++)
+          module = `${target.module}_${index}`;
+        compiled.add(module);
+        this.units.push({
+          name: target.module,
+          module,
+          files: [...target.files],
+          owned: new Set(target.files.filter((file) => owners.get(file) === target)),
+          script: script(target.files),
+          target,
+          conditions: target.conditions,
+          platform: await this.xcodePlatform(target, target.sdk),
+        });
+      }
+      this.excluded = paths.filter((file) => !owners.has(file));
+      return;
+    }
+    const host = await this.host();
     let targets: SwiftTarget[] = [];
     const root = configPath ? path.posix.dirname(configPath).replace(/^\.$/u, "") : "";
     if (configPath) {
@@ -237,122 +385,204 @@ class SwiftCompile {
     const membership = swiftTargetMembership(targets, paths, root);
     const taken = new Set(targets.map((target) => target.module));
     this.units = [...membership.files].map(([target, members]) => ({
+      name: target.module,
       module: target.module,
       files: [...members],
-      script: members.some((file) => path.posix.basename(file) === "main.swift"),
+      owned: new Set(members),
+      script: script(members),
+      platform: host,
+      target: undefined,
+      conditions: [],
     }));
     if (membership.outside.length) {
       let module = "Main";
       while (taken.has(module)) module = `${module}_`;
       this.units.push({
+        name: module,
         module,
         files: [...membership.outside],
-        script: membership.outside.some((file) => path.posix.basename(file) === "main.swift"),
+        owned: new Set(membership.outside),
+        script: script(membership.outside),
+        platform: host,
+        target: undefined,
+        conditions: [],
       });
     }
     this.excluded = membership.excluded;
   }
 
-  private unitOptions(unit: Unit) {
+  private options({ unit, platform, dependencies }: Build) {
+    // A module compiled to a name of its own is called by its name: in its own code, and in code
+    // importing it.
+    const renamed = [unit, ...dependencies.map((dependency) => dependency.unit)].filter(
+      (each) => each.module !== each.name,
+    );
     return [
-      ...this.options,
+      ...platform.options,
+      ...unit.conditions.flatMap((condition) => ["-D", condition]),
       "-module-name",
       unit.module,
+      ...renamed.flatMap((each) => ["-module-alias", `${each.name}=${each.module}`]),
       ...(unit.script ? [] : ["-parse-as-library"]),
       "-I",
-      this.stubs,
+      platform.stubs,
       "-I",
-      this.modules,
+      platform.modules,
     ];
   }
 
-  /** The modules each unit imports, with #if conditions evaluated for the target. */
-  async imports(): Promise<Map<Unit, string[]>> {
-    const found = new Map<Unit, string[]>();
-    await inParallel(this.units, async (unit) => {
-      const list = path.join(this.work, `imports-${unit.module}.txt`);
-      await this.job(`imports-${unit.module}`, [
-        "-emit-imported-modules",
-        ...this.options,
-        "-module-name",
-        unit.module,
-        ...unit.files.map((file) => this.source(file)),
-        "-o",
-        list,
-      ]);
-      const text = existsSync(list) ? await readFile(list, "utf8") : "";
-      found.set(
-        unit,
-        text
-          .split("\n")
-          .map((line) => line.trim())
-          .filter((line) => line && !IMPLICIT.has(line)),
-      );
-    });
-    return found;
+  /** The modules a build's code imports, with #if conditions evaluated for its platform. */
+  private async imports({ unit, platform }: Build): Promise<string[]> {
+    const index = this.jobs++;
+    const list = path.join(this.work, `imports-${index}.txt`);
+    await this.job(`imports-${index}`, [
+      "-emit-imported-modules",
+      ...platform.options,
+      ...unit.conditions.flatMap((condition) => ["-D", condition]),
+      "-module-name",
+      unit.module,
+      ...unit.files.map((file) => this.source(file)),
+      "-o",
+      list,
+    ]);
+    const text = existsSync(list) ? await readFile(list, "utf8") : "";
+    return text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && !IMPLICIT.has(line));
   }
 
   /**
-   * Stand-ins for the modules from outside the package that the toolchain cannot load: without
-   * one, the compiler stops importing a file's modules at the first it cannot find.
+   * The unit an import of a module names in code compiled with a platform's SDK: of the units of
+   * that name, the one compiled with that SDK, or else the first.
    */
-  async standIns(imported: ReadonlySet<string>) {
+  private provider(name: string, platform: Platform): Unit | undefined {
+    const named = this.named.get(name) ?? [];
+    return named.find((unit) => unit.platform.modules === platform.modules) ?? named[0];
+  }
+
+  /**
+   * Each unit built for its platform, and for each other SDK whose code imports it, with what each
+   * build imports.
+   */
+  async builds(): Promise<Build[]> {
+    for (const unit of this.units) {
+      const named = this.named.get(unit.name);
+      if (named) named.push(unit);
+      else this.named.set(unit.name, [unit]);
+    }
+    const builds = new Map<string, Build>();
+    const add = (unit: Unit, platform: Platform) => {
+      const build: Build = { unit, platform, imports: [], dependencies: [] };
+      builds.set(`${unit.module}\n${platform.modules}`, build);
+      return build;
+    };
+    let round = this.units.map((unit) => add(unit, unit.platform));
+    while (round.length) {
+      await inParallel(round, async (build) => {
+        build.imports = await this.imports(build);
+      });
+      const added: Build[] = [];
+      for (const build of round)
+        for (const name of build.imports) {
+          const unit = this.provider(name, build.platform);
+          if (!unit || unit === build.unit) continue;
+          const platform =
+            unit.platform.modules === build.platform.modules
+              ? unit.platform
+              : await this.xcodePlatform(unit.target, build.platform.sdk);
+          let dependency = builds.get(`${unit.module}\n${platform.modules}`);
+          if (!dependency) {
+            dependency = add(unit, platform);
+            added.push(dependency);
+          }
+          build.dependencies.push(dependency);
+        }
+      round = added;
+    }
+    return [...builds.values()];
+  }
+
+  /**
+   * Stand-ins for the modules from outside the package or project that the toolchain cannot load
+   * for a platform: without one, the compiler stops importing a file's modules at the first it
+   * cannot find.
+   */
+  async standIns(builds: readonly Build[]) {
+    const wanted = new Map<Platform, Set<string>>();
+    for (const { platform, imports } of builds)
+      for (const module of imports) {
+        if (this.named.has(module)) continue;
+        const into = wanted.get(platform);
+        if (into) into.add(module);
+        else wanted.set(platform, new Set([module]));
+      }
     const probes = path.join(this.work, "probes");
     await mkdir(probes);
     const empty = path.join(this.work, "empty.swift");
     await writeFile(empty, "");
-    await inParallel([...imported].sort(), async (module) => {
-      const probe = path.join(probes, `${module}.swift`);
+    const jobs = [...wanted].flatMap(([platform, modules]) =>
+      [...modules].sort().map((module) => ({ platform, module })),
+    );
+    await inParallel([...jobs.entries()], async ([index, { platform, module }]) => {
+      const probe = path.join(probes, `${index}.swift`);
       await writeFile(probe, `import ${module}\n`);
-      const checked = await this.job(`probe-${module}`, [
+      const checked = await this.job(`probe-${index}`, [
         "-typecheck",
-        ...this.options,
+        ...platform.options,
         "-module-name",
         "LayerMapProbe",
         probe,
       ]);
       if (checked.code === 0 && !/\berror:/u.test(checked.stderr)) return;
-      this.stubbed.add(module);
-      await this.job(`stub-${module}`, [
+      platform.stubbed.add(module);
+      await this.job(`stub-${index}`, [
         "-emit-module",
-        ...this.options,
+        ...platform.options,
         "-module-name",
         module,
         "-parse-as-library",
         empty,
         "-o",
-        path.join(this.stubs, `${module}.swiftmodule`),
+        path.join(platform.stubs, `${module}.swiftmodule`),
       ]);
     });
   }
 
-  /** The package's modules other units import, built in dependency order, errors and all. */
-  async dependencies(imports: ReadonlyMap<Unit, readonly string[]>) {
-    const needed = new Set([...imports.values()].flat());
-    const order = swiftBuildOrder(this.units, (unit) => imports.get(unit) ?? []);
-    for (const unit of order) {
-      if (!needed.has(unit.module)) continue;
-      await this.job(`module-${unit.module}`, [
+  /** The modules other builds import, built in dependency order, errors and all. */
+  async dependencies(builds: readonly Build[]) {
+    const needed = new Set(builds.flatMap((build) => build.dependencies));
+    const order = swiftBuildOrder(builds, (build) => build.dependencies);
+    for (const [index, build] of order.entries()) {
+      if (!needed.has(build)) continue;
+      await this.job(`module-${index}`, [
         "-emit-module",
-        ...this.unitOptions(unit),
+        ...this.options(build),
         "-experimental-allow-module-with-compiler-errors",
         "-experimental-skip-non-inlinable-function-bodies",
         "-enable-testing",
-        ...unit.files.map((file) => this.source(file)),
+        ...build.unit.files.map((file) => this.source(file)),
         "-o",
-        path.join(this.modules, `${unit.module}.swiftmodule`),
+        path.join(build.platform.modules, `${build.unit.module}.swiftmodule`),
       ]);
     }
   }
 
-  /** Each file's AST, in batches of primary files that see the rest of their module. */
-  async dump() {
-    const batches: { unit: Unit; primaries: string[] }[] = [];
-    for (const unit of this.units)
-      for (let index = 0; index < unit.files.length; index += BATCH)
-        batches.push({ unit, primaries: unit.files.slice(index, index + BATCH) });
+  /**
+   * Each file's AST in each unit that compiles it, in batches of primary files that see the rest
+   * of their module.
+   */
+  async dump(builds: readonly Build[]) {
+    const batches: { build: Build; primaries: string[] }[] = [];
+    // Each unit's files as its own platform compiles them: a build for another only gives code
+    // there its module.
+    for (const build of builds)
+      if (build.platform === build.unit.platform)
+        for (let index = 0; index < build.unit.files.length; index += BATCH)
+          batches.push({ build, primaries: build.unit.files.slice(index, index + BATCH) });
     let count = 0;
-    const dumpBatch = async (unit: Unit, primaries: readonly string[]) => {
+    const dumpBatch = async (build: Build, primaries: readonly string[]) => {
+      const { unit } = build;
       const batch = count++;
       const chosen = new Set(primaries);
       const outputs = primaries.map((_, index) =>
@@ -362,7 +592,7 @@ class SwiftCompile {
         "-dump-ast",
         "-dump-ast-format",
         "json",
-        ...this.unitOptions(unit),
+        ...this.options(build),
         // The package's own modules were built with errors: reading one without this crashes.
         "-experimental-allow-module-with-compiler-errors",
         ...unit.files.flatMap((file) =>
@@ -375,31 +605,52 @@ class SwiftCompile {
       const missing: string[] = [];
       primaries.forEach((file, index) => {
         const output = outputs[index] as string;
-        if (existsSync(output)) this.dumps.set(file, output);
-        else missing.push(file);
+        if (!existsSync(output)) missing.push(file);
+        else if (unit.owned.has(file)) this.dumps.set(file, output);
+        else {
+          const into = this.aliases.get(file);
+          if (into) into.push(output);
+          else this.aliases.set(file, [output]);
+        }
       });
       return missing;
     };
-    await inParallel(batches, async ({ unit, primaries }) => {
-      const missing = await dumpBatch(unit, primaries);
+    await inParallel(batches, async ({ build, primaries }) => {
+      const missing = await dumpBatch(build, primaries);
       // A compiler crash on one file loses its batch: the others are dumped one at a time.
-      if (primaries.length > 1) for (const file of missing) await dumpBatch(unit, [file]);
+      if (primaries.length > 1) for (const file of missing) await dumpBatch(build, [file]);
     });
   }
 
   extractInput(): SwiftExtractInput {
     const moduleOf = new Map<string, string>();
     const modules = new Map<string, string>();
+    const unloaded = new Map<string, ReadonlySet<string>>();
+    const renamed = new Map<string, string>();
+    const compiledIn = new Map<string, number>();
+    for (const unit of this.units)
+      for (const file of unit.files) compiledIn.set(file, (compiledIn.get(file) ?? 0) + 1);
     for (const unit of this.units) {
-      for (const file of unit.files) moduleOf.set(file, unit.module);
-      // An import of a module points to its file nearest its directory's root.
-      const [first] = [...unit.files].sort(
+      for (const file of unit.owned) moduleOf.set(file, unit.module);
+      // An import of a module points to its file nearest its directory's root: of the files only
+      // it compiles, where it has any, rather than those it shares with other targets.
+      const own = unit.files.filter((file) => compiledIn.get(file) === 1);
+      const [first] = [...(own.length ? own : unit.owned.size ? unit.owned : unit.files)].sort(
         (left, right) =>
           left.split("/").length - right.split("/").length || (left < right ? -1 : 1),
       );
       if (first) modules.set(unit.module, first);
+      unloaded.set(unit.module, unit.platform.stubbed);
+      if (unit.module !== unit.name) renamed.set(unit.module, unit.name);
     }
     const all = [...moduleOf.keys(), ...this.excluded].sort();
+    const parse = (output: string) => {
+      try {
+        return JSON.parse(readFileSync(output, "utf8")) as SwiftAstNode;
+      } catch {
+        return undefined;
+      }
+    };
     return {
       files: all.map((file) => ({
         path: file,
@@ -408,15 +659,12 @@ class SwiftCompile {
       })),
       ast: (file) => {
         const output = this.dumps.get(file);
-        if (!output) return undefined;
-        try {
-          return JSON.parse(readFileSync(output, "utf8")) as SwiftAstNode;
-        } catch {
-          return undefined;
-        }
+        return output ? parse(output) : undefined;
       },
+      aliases: (file) => (this.aliases.get(file) ?? []).flatMap((output) => parse(output) ?? []),
       modules,
-      unloaded: this.stubbed,
+      renamed,
+      unloaded,
       excluded: this.excluded,
       typeErrors: this.errors.size,
     };
@@ -431,21 +679,16 @@ process.once("message", async (message: SwiftWorkerMessage) => {
       if (path.isAbsolute(file) || file.split("/").includes(".."))
         throw new Error("PROJECT_MAP_PROTOCOL_INVALID");
     work = await mkdtemp(path.join(os.tmpdir(), "layermap-swift-"));
-    const { frontend, options } = await frontendOptions(message, work);
-    const compile = new SwiftCompile(message, work, frontend, options);
+    const compile = new SwiftCompile(message, work);
+    await compile.host();
     trace.phase = "SOURCE_FILES";
     await compile.write();
     await compile.plan();
     trace.phase = "SOURCE_AST";
-    const imports = await compile.imports();
-    const local = new Set(compile.units.map((unit) => unit.module));
-    await compile.standIns(
-      new Set([...imports.values()].flat().filter((module) => !local.has(module))),
-    );
-    await compile.dependencies(
-      new Map([...imports].map(([unit, list]) => [unit, list.filter((m) => local.has(m))])),
-    );
-    await compile.dump();
+    const builds = await compile.builds();
+    await compile.standIns(builds);
+    await compile.dependencies(builds);
+    await compile.dump(builds);
     if (message.operation === "REFERENCES") {
       if (!message.targets) throw new Error("PROJECT_MAP_PROTOCOL_INVALID");
       trace.phase = "REFERENCES";

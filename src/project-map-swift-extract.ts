@@ -29,12 +29,25 @@ export type SwiftExtractFile = Readonly<{ path: string; module: string; text: Bu
 
 export type SwiftExtractInput = Readonly<{
   files: readonly SwiftExtractFile[];
-  /** A file's AST, or undefined where the compiler gave none. */
+  /** A file's AST in the module it is mapped in, or undefined where the compiler gave none. */
   ast(path: string): SwiftAstNode | undefined;
-  /** The package's modules, each with the file an import of it points to. */
+  /**
+   * A file's ASTs in the other modules that compile it (an Xcode project's targets may share a
+   * file), whose declarations there are its declarations' too.
+   */
+  aliases(path: string): SwiftAstNode[];
+  /** The package's or project's modules, each with the file an import of it points to. */
   modules: ReadonlyMap<string, string>;
-  /** Modules the code imports that were not loaded (stand-ins without declarations). */
-  unloaded: ReadonlySet<string>;
+  /**
+   * Modules compiled to a name of their own (an Xcode project's targets of one module name, which
+   * Xcode builds apart), each with the name code imports it by.
+   */
+  renamed: ReadonlyMap<string, string>;
+  /**
+   * The modules each module's code imports that were not loaded for its platform (stand-ins
+   * without declarations).
+   */
+  unloaded: ReadonlyMap<string, ReadonlySet<string>>;
   /** Files the package's manifest excludes from their target. */
   excluded: readonly string[];
   typeErrors: number;
@@ -292,7 +305,22 @@ class SwiftExtraction {
       notes: [],
       typeErrors: input.typeErrors,
     };
-    this.modules = new Set(input.files.map((file) => file.module));
+    this.modules = new Set([...input.files.map((file) => file.module), ...input.modules.keys()]);
+  }
+
+  /** The modules a module's code imports that were not loaded. */
+  unloadedIn(module: string): ReadonlySet<string> {
+    return this.input.unloaded.get(module) ?? NONE;
+  }
+
+  /** A declaration as another module that compiles its file knows it: as the one mapped. */
+  alias(usr: string, mapped: string) {
+    const id = this.byUsr.get(mapped);
+    if (id !== undefined && !this.byUsr.has(usr)) this.byUsr.set(usr, id);
+    const info = this.types.get(mapped);
+    if (info && !this.types.has(usr)) this.types.set(usr, info);
+    const init = this.implicitInits.get(mapped);
+    if (init !== undefined && !this.implicitInits.has(usr)) this.implicitInits.set(usr, init);
   }
 
   placed(path: string, value: SwiftAstNode, id: number) {
@@ -347,11 +375,14 @@ class SwiftExtraction {
     return undefined;
   }
 
-  /** Where a declaration that names a module outside the project is: the toolchain's or not loaded. */
-  reasonFor(usr: string): Reason {
+  /**
+   * Where a declaration that names a module outside the project is, for code of `from`: the
+   * toolchain's or not loaded.
+   */
+  reasonFor(usr: string, from: string): Reason {
     const module = moduleOf(usr);
     if (module && this.modules.has(module)) return "SOURCE_DECLARATION_UNMAPPED";
-    if (module && this.input.unloaded.has(module)) return "DECLARATION_NOT_AVAILABLE";
+    if (module && this.unloadedIn(from).has(module)) return "DECLARATION_NOT_AVAILABLE";
     return "COMPILER_LIBRARY";
   }
 
@@ -1529,7 +1560,7 @@ class Relater {
     }
     const id = this.x.byUsr.get(usr) ?? this.x.implicitInits.get(usr);
     if (id !== undefined) return { to: id, basis: "TYPE_RESOLVED" };
-    return { basis: "UNRESOLVED", reason: this.x.reasonFor(usr) };
+    return { basis: "UNRESOLVED", reason: this.x.reasonFor(usr, this.file.module) };
   }
 
   // The project type an expression's value has, as the code declares it.
@@ -2007,7 +2038,7 @@ class Relater {
       path: this.file.path,
       start,
       end: span.end,
-      target: path.join("."),
+      target: [this.x.input.renamed.get(module) ?? module, ...path.slice(1)].join("."),
     };
     if (to !== undefined && module !== this.file.module)
       this.x.relation({ ...fact, to, basis: "TYPE_RESOLVED" });
@@ -2015,7 +2046,7 @@ class Relater {
       this.x.relation({
         ...fact,
         basis: "UNRESOLVED",
-        reason: this.x.input.unloaded.has(module)
+        reason: this.x.unloadedIn(this.file.module).has(module)
           ? "DECLARATION_NOT_AVAILABLE"
           : "COMPILER_LIBRARY",
       });
@@ -2028,6 +2059,38 @@ class Relater {
         start = attribute.range.start;
     return start > 0 && this.text[start - 1] === 0x40 ? start - 1 : start;
   }
+}
+
+const NONE: ReadonlySet<string> = new Set();
+
+/**
+ * The USRs of the declarations in a file's AST, by where each is (one the compiler synthesized,
+ * by the declaration it is in) and what it declares, in their order: what one compilation of a
+ * file and another have in common, though the module and the platform conditions differ.
+ */
+function declaredUsrs(ast: SwiftAstNode | undefined): Map<string, string[]> {
+  const found = new Map<string, string[]>();
+  const visit = (value: unknown, scope: string) => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, scope);
+      return;
+    }
+    if (typeof value !== "object" || value === null) return;
+    const current = value as SwiftAstNode;
+    let inner = scope;
+    if (isNode(current) && current.usr && !expanded(current)) {
+      const what = `${current._kind}:${JSON.stringify(current.name ?? null)}`;
+      inner = current.range
+        ? `${current.range.start}:${current.range.end}:${what}`
+        : `${scope}/${what}`;
+      const into = found.get(inner);
+      if (into) into.push(current.usr);
+      else found.set(inner, [current.usr]);
+    }
+    for (const child of Object.values(current)) visit(child, inner);
+  };
+  visit(ast, "");
+  return found;
 }
 
 /** Map facts for a package's Swift files from their ASTs. */
@@ -2067,12 +2130,27 @@ function extract(input: SwiftExtractInput): SwiftExtraction {
         (item) =>
           item._kind === "import_decl" &&
           Array.isArray(item.module_path) &&
-          input.unloaded.has(String(item.module_path[0])),
+          x.unloadedIn(file.module).has(String(item.module_path[0])),
       )
     )
       x.importsUnloaded.add(file.path);
     new Declarer(x, file).declarations(items, id, undefined, { script: false, member: false });
     parsed.push(file);
+  }
+  // A file other modules compile too declares in each: code of those modules refers to its
+  // declarations by their USRs there.
+  for (const file of parsed) {
+    const others = input.aliases(file.path);
+    if (!others.length) continue;
+    const mapped = declaredUsrs(input.ast(file.path));
+    for (const other of others)
+      for (const [key, usrs] of declaredUsrs(other)) {
+        const own = mapped.get(key) ?? [];
+        for (const [index, usr] of usrs.entries()) {
+          const as = own[index];
+          if (as !== undefined) x.alias(usr, as);
+        }
+      }
   }
   relateDeclarations(x);
   for (const file of parsed) {

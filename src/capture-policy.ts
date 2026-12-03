@@ -49,6 +49,7 @@ const allowedTextBasenames = Object.freeze([
   "setup.cfg",
   "build.gradle",
   "settings.gradle",
+  "project.pbxproj",
 ]);
 
 const allowedExtensionlessNames = Object.freeze([
