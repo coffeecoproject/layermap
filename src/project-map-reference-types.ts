@@ -16,6 +16,9 @@ export const MapReferenceKindSchema = z.enum([
   "READ",
   "IMPORT_EXPORT",
   "REFERENCE",
+  // Code the compiler could not resolve names it there, as where it uses a type of a dependency
+  // that is not loaded: it may mean this declaration, or another of its name.
+  "UNRESOLVED",
 ]);
 export const MapReferenceSchema = z
   .object({

@@ -12,6 +12,7 @@ import type {
 } from "./project-map-change-types";
 import { LIST } from "./project-map-change-types";
 import {
+  MAP_SQL_REASONS,
   mapMigrationStatements,
   mapSqlGroup,
   mapSqlHolds,
@@ -93,6 +94,15 @@ export class MapDataChange {
         known.comparing.add(relation.from);
   }
 
+  // A write of the database: SQL's, of a table or column, or one SQL's the map does not work out.
+  // Code assigning a field or variable writes no data the database keeps.
+  private writesData(relation: MapRelation) {
+    if (relation.kind !== "WRITES") return false;
+    return relation.to === undefined
+      ? SQL_REASONS.has(relation.unresolvedReason ?? "")
+      : DATA.has(this.graph.object(relation.to).kind);
+  }
+
   private using(ref: string, kinds: ReadonlySet<MapRelation["kind"]>) {
     return this.graph
       .relationsTo([ref])
@@ -109,7 +119,7 @@ export class MapDataChange {
     const sites = new Map<string, MapRelation[]>();
     for (const relation of this.graph.relationsFrom(objects.map((object) => object.id)))
       if (
-        relation.kind === "WRITES" &&
+        this.writesData(relation) &&
         overlaps(lines, relation.anchor.startLine, relation.anchor.endLine)
       ) {
         const key = `${relation.anchor.path}:${relation.anchor.startLine}:${relation.anchor.start}`;
@@ -327,3 +337,5 @@ export class MapDataChange {
 
 const READS = new Set<MapRelation["kind"]>(["READS"]);
 const USES = new Set<MapRelation["kind"]>(["READS", "WRITES"]);
+const DATA = new Set<MapObject["kind"]>(["TABLE", "COLUMN"]);
+const SQL_REASONS = new Set<string>(MAP_SQL_REASONS);

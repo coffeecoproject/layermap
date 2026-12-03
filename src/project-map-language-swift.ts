@@ -34,7 +34,7 @@ const swiftManifest = /(?:^|\/)Package(?:@swift-[\d.]+)?\.swift$/u;
 const swiftPackage = /(?:^|\/)Package\.swift$/u;
 
 export const SWIFT_MAP_LANGUAGE: MapLanguage = Object.freeze({
-  id: "swift-6.1-map-v1",
+  id: "swift-6.1-map-v2",
   claims: (path: string) => path.endsWith(".swift") && !swiftManifest.test(path),
   reads: (path: string) => swiftManifest.test(path) || XCODE_PROJECT.test(path),
   // A module the compiler loaded is of the toolchain or the SDK; one it could not load, a package.
