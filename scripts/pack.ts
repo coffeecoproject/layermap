@@ -94,6 +94,7 @@ await writeFile(
         workerPath: relative(parser.javaResources.workerPath),
         compilerPath: relative(parser.javaResources.compilerPath),
       },
+      swift: { workerPath: relative(parser.swiftResources.workerPath) },
     },
     null,
     2,

@@ -3,6 +3,7 @@ import { GO_MAP_LANGUAGE } from "./project-map-language-go";
 import { JAVA_MAP_LANGUAGE } from "./project-map-language-java";
 import { PYTHON_MAP_LANGUAGE } from "./project-map-language-python";
 import { SQL_MAP_LANGUAGE } from "./project-map-language-sql";
+import { SWIFT_MAP_LANGUAGE } from "./project-map-language-swift";
 import { TYPESCRIPT_MAP_LANGUAGE } from "./project-map-language-typescript";
 import type {
   MapDiagnostics,
@@ -94,6 +95,11 @@ export type MapLanguageClaim = Readonly<{
 
 export interface MapLanguageAnalyzer extends MapLanguageClaim {
   analyze(session: MapLanguageSession, signal: AbortSignal): Promise<void>;
+  /**
+   * What the analysis of these files depends on outside the project, such as the compiler found
+   * on this machine: a map stands for them only while it is the same. Undefined for none.
+   */
+  environment?(paths: readonly string[]): Promise<unknown>;
   /** Reads every request in one compile of the context, or as many as the deadline leaves. */
   references?(
     input: Omit<MapWorkerInput, "compilerPath">,
@@ -118,6 +124,7 @@ export const MAP_LANGUAGES: readonly MapLanguage[] = Object.freeze([
   GO_MAP_LANGUAGE,
   PYTHON_MAP_LANGUAGE,
   JAVA_MAP_LANGUAGE,
+  SWIFT_MAP_LANGUAGE,
   SQL_MAP_LANGUAGE,
 ]);
 

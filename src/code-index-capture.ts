@@ -14,7 +14,7 @@ import { ProjectEvidenceError, type ProjectEvidenceRevisionFileEntryV1 } from ".
 import { digestValue } from "./digest";
 import { ProjectEvidenceFileUniverse, ProjectEvidenceFileUniverseError } from "./file-universe";
 import { GitCommandStopUnconfirmedError } from "./git-runner";
-import { mapInstalledDigest } from "./project-map-installed";
+import type { ProjectMapAnalyzer } from "./project-map-analyzer";
 import { InitialEvidenceScopeSchema, includesInitialEvidencePath } from "./source-scope";
 
 export type CodeIndexCaptureResult = Readonly<{
@@ -27,8 +27,8 @@ export type CodeIndexCaptureResult = Readonly<{
 
 export class CodeIndexCapture {
   constructor(
-    /** Identity of the analyzer suite that builds maps for captured versions. */
-    private readonly analyzer: string,
+    /** The analyzer suite that builds maps for captured versions. */
+    private readonly analyzer: Pick<ProjectMapAnalyzer, "id" | "installed">,
   ) {}
 
   async capture(
@@ -142,7 +142,7 @@ export class CodeIndexCapture {
         ),
     );
     const textEntries = entries.filter((entry) => entry.state === "TEXT");
-    const installedDigest = mapInstalledDigest(
+    const installedDigest = await this.analyzer.installed(
       session.root,
       entries.map((entry) => entry.path),
     );
@@ -152,7 +152,7 @@ export class CodeIndexCapture {
           projectRef: source.projectRef,
           pathPrefixes,
           entries,
-          analyzer: this.analyzer,
+          analyzer: this.analyzer.id,
           installed: installedDigest,
         }),
         projectRef: source.projectRef,
@@ -160,7 +160,7 @@ export class CodeIndexCapture {
         fileCount: entries.length,
         readableTextFileCount: textEntries.length,
         capturedBytes: textEntries.reduce((sum, entry) => sum + entry.byteLength, 0),
-        analyzer: this.analyzer,
+        analyzer: this.analyzer.id,
       },
       entries,
       installedDigest,

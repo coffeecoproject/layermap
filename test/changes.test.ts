@@ -20,6 +20,7 @@ import { GoMapAnalyzer } from "../src/project-map-language-go";
 import { JavaMapAnalyzer } from "../src/project-map-language-java";
 import { PythonMapAnalyzer } from "../src/project-map-language-python";
 import { SqlMapAnalyzer } from "../src/project-map-language-sql";
+import { SwiftMapAnalyzer } from "../src/project-map-language-swift";
 import { TypeScriptMapAnalyzer } from "../src/project-map-language-typescript";
 import type { MapReferenceBatch, MapUses, MapUsesInput } from "../src/project-map-reference-types";
 import { similarCode } from "../src/project-map-reuse";
@@ -669,7 +670,7 @@ test("a host embedding the index gets the same change check as LayerMap, whateve
       mapDatabasePath(await sandbox(), root),
     ) as unknown as CodeIndexStore["database"],
   );
-  const { typescript, go, python, java } = await analyzers();
+  const { typescript, go, python, java, swift } = await analyzers();
   const index = new CodeIndex(
     store,
     undefined,
@@ -678,6 +679,7 @@ test("a host embedding the index gets the same change check as LayerMap, whateve
       new GoMapAnalyzer(go),
       new PythonMapAnalyzer(python),
       new JavaMapAnalyzer(java),
+      new SwiftMapAnalyzer(swift),
       new SqlMapAnalyzer(),
     ]),
   );

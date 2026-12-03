@@ -3,6 +3,7 @@ export function buildProjectMapParser(directory: string): Promise<{
   goResources: { workerPath: string; compilerPath: string };
   pythonResources: { workerPath: string; compilerPath: string };
   javaResources: JavaMapBuild;
+  swiftResources: { workerPath: string };
   inputs: Record<string, string>;
 }>;
 export function buildGoMap(

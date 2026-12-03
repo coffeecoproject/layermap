@@ -31,7 +31,7 @@ import { AGENT_MAP_NOTE, antigravityMapNote } from "./notes";
 export const REPOSITORY = "https://github.com/coffeecoproject/layermap";
 /** What the plugins' manifests say LayerMap is. */
 export const PLUGIN_DESCRIPTION =
-  "A layered map of your codebase for coding agents: what calls a function, what a change affects up to the HTTP routes, handlers and jobs, and what each module contains, for TypeScript, JavaScript, Go, Python and Java. Built and kept locally; read-only.";
+  "A layered map of your codebase for coding agents: what calls a function, what a change affects up to the HTTP routes, handlers and jobs, and what each module contains, for TypeScript, JavaScript, Go, Python, Java and Swift. Built and kept locally; read-only.";
 
 const SERVER = "layermap";
 /** Claude Code names a server's tools mcp__<server>__*, and a plugin's server plugin_<plugin>_<server>. */

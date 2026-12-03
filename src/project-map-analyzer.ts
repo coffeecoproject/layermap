@@ -5,6 +5,7 @@ import {
 } from "./code-index-store";
 import { ProjectEvidenceError, type ProjectEvidenceRevisionFileEntryV1 } from "./core";
 import { digestValue } from "./digest";
+import { mapInstalledDigest } from "./project-map-installed";
 import {
   MAP_LANGUAGES,
   type MapAnalyzerObserver,
@@ -140,6 +141,19 @@ export class ProjectMapAnalyzer {
 
   private claims(path: string) {
     return this.languages.some((language) => language.claims(path));
+  }
+
+  /**
+   * What a map of these files resolves their types against beside them: the packages installed
+   * where they find them, and what each language's analysis depends on outside the project.
+   */
+  async installed(root: string, paths: readonly string[]): Promise<string> {
+    const environments: [string, unknown][] = [];
+    for (const language of this.languages) {
+      const environment = await language.environment?.(paths);
+      if (environment !== undefined) environments.push([language.id, environment]);
+    }
+    return digestValue({ packages: mapInstalledDigest(root, paths), environments });
   }
 
   // A context holds one language's code, so its requests are that language's.

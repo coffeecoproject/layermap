@@ -1,7 +1,7 @@
 {
   "name": "layermap",
   "version": "0.1.64",
-  "description": "A layered map of your codebase for coding agents: what calls a function, what a change affects up to the HTTP routes, handlers and jobs, and what each module contains, for TypeScript, JavaScript, Go, Python and Java. Built and kept locally; read-only.",
+  "description": "A layered map of your codebase for coding agents: what calls a function, what a change affects up to the HTTP routes, handlers and jobs, and what each module contains, for TypeScript, JavaScript, Go, Python, Java and Swift. Built and kept locally; read-only.",
   "author": {
     "name": "The LayerMap Authors",
     "url": "https://github.com/coffeecoproject/layermap"
@@ -17,14 +17,15 @@
     "typescript",
     "go",
     "python",
-    "java"
+    "java",
+    "swift"
   ],
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "LayerMap",
     "shortDescription": "Call chains and change impact",
-    "longDescription": "A layered map of your codebase for coding agents: what calls a function, what a change affects up to the HTTP routes, handlers and jobs, and what each module contains, for TypeScript, JavaScript, Go, Python and Java. Built and kept locally; read-only.",
+    "longDescription": "A layered map of your codebase for coding agents: what calls a function, what a change affects up to the HTTP routes, handlers and jobs, and what each module contains, for TypeScript, JavaScript, Go, Python, Java and Swift. Built and kept locally; read-only.",
     "developerName": "The LayerMap Authors",
     "category": "Developer Tools",
     "capabilities": [

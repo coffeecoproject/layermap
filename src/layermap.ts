@@ -22,14 +22,18 @@ import { ProjectMapAnalyzer } from "./project-map-analyzer";
 import { resolveMapBase } from "./project-map-change-diff";
 import { checkMapChanges, type MapChangesData, type MapCheckPhase } from "./project-map-changes";
 import { loadMapImports, type MapProjectImports, mapProjectImports } from "./project-map-imports";
-import { mapInstalledDigest } from "./project-map-installed";
 import { GoMapAnalyzer } from "./project-map-language-go";
 import { JavaMapAnalyzer } from "./project-map-language-java";
 import { PythonMapAnalyzer } from "./project-map-language-python";
 import { SqlMapAnalyzer } from "./project-map-language-sql";
+import { SwiftMapAnalyzer } from "./project-map-language-swift";
 import { TypeScriptMapAnalyzer } from "./project-map-language-typescript";
 import { mapReferenceNavigation } from "./project-map-navigation";
-import type { JavaMapResources, MapParserResources } from "./project-map-process";
+import type {
+  JavaMapResources,
+  MapParserResources,
+  SwiftMapResources,
+} from "./project-map-process";
 import type { MapQueryOutputBudget } from "./project-map-query-page";
 import type { MapReferenceInput } from "./project-map-reference-types";
 import type { MapSearchViewPage } from "./project-map-search-view";
@@ -43,6 +47,7 @@ export type LayerMapAnalyzers = Readonly<{
   go: MapParserResources;
   python: MapParserResources;
   java: JavaMapResources;
+  swift: SwiftMapResources;
 }>;
 
 // 1: the map schema. 2: free pages are returned to the file system after old versions go. 3: the
@@ -245,12 +250,13 @@ export class LayerMap {
     const store = new CodeIndexStore(
       openMapDatabase(file) as unknown as CodeIndexStore["database"],
     );
-    const { typescript, go, python, java } = options.analyzers;
+    const { typescript, go, python, java, swift } = options.analyzers;
     const analyzer = new ProjectMapAnalyzer([
       new TypeScriptMapAnalyzer(typescript),
       new GoMapAnalyzer(go),
       new PythonMapAnalyzer(python),
       new JavaMapAnalyzer(java),
+      new SwiftMapAnalyzer(swift),
       new SqlMapAnalyzer(),
     ]);
     return new LayerMap(
@@ -298,8 +304,8 @@ export class LayerMap {
         scope: DEFAULT_INITIAL_EVIDENCE_SCOPE,
         analyzer: this.analyzer,
         policy: SOURCE_POLICY,
-        // A commit's map holds what its types resolve to now, so the packages count too.
-        installed: mapInstalledDigest(
+        // A commit's map holds what its types resolve to now, so what is installed counts too.
+        installed: await this.index.installed(
           root,
           tree.stdout.toString("utf8").split("\0").filter(Boolean),
         ),

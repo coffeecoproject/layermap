@@ -31,6 +31,9 @@ const env = {
   ...(windows ? { USERPROFILE: sandbox, LOCALAPPDATA: sandbox } : {}),
   ...(process.env.LAYERMAP_JAVA_HOME ? { LAYERMAP_JAVA_HOME: process.env.LAYERMAP_JAVA_HOME } : {}),
   ...(process.env.JAVA_HOME ? { JAVA_HOME: process.env.JAVA_HOME } : {}),
+  // The Swift toolchain the Swift tests map with, and the Xcode it belongs to.
+  ...(process.env.LAYERMAP_SWIFT ? { LAYERMAP_SWIFT: process.env.LAYERMAP_SWIFT } : {}),
+  ...(process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}),
   HOME: sandbox,
   TMPDIR: sandbox,
   TMP: sandbox,

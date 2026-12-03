@@ -4,7 +4,6 @@ import { normalizeProjectEvidencePath, ProjectEvidenceError } from "./core";
 import { decodeQueryCursor, encodeQueryCursor } from "./cursor";
 import { canonicalJson, digestValue } from "./digest";
 import type { ProjectMapAnalyzer } from "./project-map-analyzer";
-import { mapInstalledDigest } from "./project-map-installed";
 import { mapReferenceNavigation } from "./project-map-navigation";
 import { requireMapObject } from "./project-map-object-query";
 import { MAP_QUERY_GUIDANCE, ProjectMapQuery } from "./project-map-query";
@@ -94,10 +93,10 @@ export class ProjectMapReferenceQuery {
 
   /**
    * The digest of everything a compile of a context reads: the analyzers, the context, its files'
-   * contents and the packages installed now where they resolve them. A compile of equal inputs says
+   * contents and what is installed now where they resolve their types (packages, a compiler). A compile of equal inputs says
    * the same, so its stored result stands for it.
    */
-  private compileInputs(version: string, source: CodeIndexSource, context: MapContext) {
+  private async compileInputs(version: string, source: CodeIndexSource, context: MapContext) {
     const { ref, configPath, rootFiles, workspace, inputFiles } = context;
     return digestValue({
       analyzer: this.analyzer.id,
@@ -109,7 +108,7 @@ export class ProjectMapReferenceQuery {
         inputFiles,
       },
       contents: this.entries(version, context).map((entry) => [entry.path, entry.contentDigest]),
-      installed: mapInstalledDigest(source.directory.canonicalPath, inputFiles),
+      installed: await this.analyzer.installed(source.directory.canonicalPath, inputFiles),
     });
   }
 
@@ -126,7 +125,7 @@ export class ProjectMapReferenceQuery {
   ): Promise<MapDiagnostics | undefined> {
     const key = digestValue({
       operation: "DIAGNOSTICS",
-      inputs: this.compileInputs(version, source, context),
+      inputs: await this.compileInputs(version, source, context),
     });
     const stored = this.store.compileResults(version, [key]);
     if (stored.has(key)) return MapDiagnosticsSchema.parse(stored.get(key));
@@ -153,7 +152,7 @@ export class ProjectMapReferenceQuery {
     signal: AbortSignal,
     until?: number,
   ): Promise<(MapReferencePage | null | undefined)[]> {
-    const inputs = this.compileInputs(version, source, context);
+    const inputs = await this.compileInputs(version, source, context);
     const keys = requests.map((request) =>
       digestValue({ operation: "REFERENCES", inputs, request }),
     );

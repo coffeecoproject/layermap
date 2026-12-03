@@ -28,6 +28,8 @@ export const mapInNodeModules = (relative: string) => relative.split("/").includ
 
 /** The coverage gap of a package the code needs that is not installed. */
 export const MAP_DEPENDENCY_NOT_INSTALLED = "DEPENDENCY_NOT_INSTALLED";
+/** The coverage gap of a dependency the code imports whose types the analysis does not load. */
+export const MAP_DEPENDENCY_NOT_LOADED = "DEPENDENCY_NOT_LOADED";
 
 /** The npm package an import specifier names, undefined for anything else (a path, node:fs, @/x). */
 export function mapPackageOf(specifier: string): string | undefined {
